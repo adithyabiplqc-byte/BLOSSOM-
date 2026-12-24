@@ -1,8 +1,8 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef } from 'react';
 import { motion, AnimatePresence } from 'motion/react';
 import html2canvas from 'html2canvas';
 import { api } from '../services/api';
-import { SUBMODULES, ZONES } from '../constants';
+import { SUBMODULES, ZONES, MATERIAL_ITEM_TYPES } from '../constants';
 import Icon from './Icon';
 import SearchableSelect from './SearchableSelect';
 import { flexibleSearchMatch } from '../utils/search';
@@ -11,6 +11,69 @@ import { triggerDirectDownload } from '../utils/sopUtils';
 import { isRecordMatchingZone } from '../utils/settingUtils';
 import { formatDateWithWordMonth, formatTimestampProper } from '../utils/dateUtils';
 import SmartImage from './SmartImage';
+
+const INITIAL_VISIBLE_ROWS = 150;
+const LOAD_MORE_STEP = 250;
+
+const CANONICAL_KEYS: { [canonical: string]: string[] } = {
+  wo: ['wo', 'workorder', 'workordernumber', 'workorderno', 'wonum', 'wonumber', 'workorderNo', 'workOrderNumber', 'work_order_number', 'wo_number', 'woNo', 'wono', 'WO'],
+  totalQty: ['totalqty', 'orderqty', 'order_qty', 'orderquantity', 'quantity', 'totalQty', 'orderQty', 'orderQuantity', 'receivedquantity', 'receivedqty', 'received_qty', 'receivedQuantity'],
+  checkedQty: ['checkedqty', 'pcschecked', 'pcs_checked', 'checkedquantity', 'checked_quantity', 'pcscheckedqty', 'totalaudited', 'totalchecked', 'auditedqty', 'totalcheckedqty', 'CHECKEDQTY', 'pcsChecked', 'checkedQty', 'checkedQuantity'],
+  reworkQty: ['reworkqty', 'rework_qty', 'reworkqty', 'reworkQty', 'rework'],
+  rejectedQty: ['rejectedqty', 'rejected_qty', 'rejectedquantity', 'rejected_quantity', 'failqty', 'fail_qty', 'complaintpcs', 'complaint_pcs', 'rejected', 'reject', 'failedqty', 'failQty', 'complaintPcs', 'REJECTEDQTY', 'REJECTED_QTY'],
+  passQty: ['passqty', 'passedquantity', 'passquantity', 'passedqty', 'pass', 'passed', 'approvedqty', 'okqty', 'okquantity', 'passedqty', 'PASSQTY', 'passQty', 'passedQty'],
+  style: ['style', 'stylename', 'style_name', 'styles', 'stylenames', 'styleName'],
+  color: ['color', 'colour', 'colors', 'colours'],
+  size: ['size', 'sizes'],
+  cupsize: ['cupsize', 'cup', 'cups', 'cupSize', 'cup_size'],
+  relaxingTime: ['relaxingtime', 'relaxtime', 'relax_time', 'relaxingTime', 'relaxTime', 'relaxationTime', 'relaxationtime'],
+  receivedDate: ['receiveddate', 'received_date', 'receivedDate', 'date_received', 'received_date_time'],
+  checkingDate: ['checkingdate', 'checkeddate', 'checkdate', 'checking_date', 'checked_date', 'checkingDate'],
+  itemRemarks: ['itemremarks', 'itemremark', 'item_remarks', 'item_remark', 'itemRemarks', 'itemRemark'],
+  generalRemarks: ['generalremarks', 'generalremark', 'general_remarks', 'general_remark', 'generalRemarks', 'generalRemark'],
+  remarks: ['remarks', 'remark', 'notes', 'note', 'comments', 'comment'],
+  zone: ['zone', 'zones', 'location', 'factory', 'branch', 'ZONE', 'Zone', 'Location', 'LOCATION', 'Factory', 'Branch'],
+  unit: ['unit', 'units', 'UNIT', 'Unit', 'line', 'Line', 'location', 'Location'],
+  line: ['line', 'lines'],
+  worker: ['worker', 'operator', 'operatorname', 'operator_name', 'workername', 'worker_name', 'WORKER', 'Worker', 'operatorName', 'workerName'],
+  materialType: ['materialtype', 'material_type', 'materialcategory', 'material_category', 'materialType', 'materialCategory'],
+  itemType: ['itemtype', 'item_type', 'itemcategory', 'item_category', 'itemType', 'itemCategory'],
+  customerName: ['customername', 'customer_name', 'customer', 'customerName', 'shop', 'distributor', 'customer_shop_distributor', 'customershopdistributor', 'customer_shop', 'customershop'],
+  complaintDetails: ['complaintdetails', 'complaint_details', 'complaintDetails', 'details_of_complaint', 'detailsofcomplaint', 'complaint', 'details', 'defectdetails', 'defect_details'],
+  pcsCount: ['pcscount', 'pcs_count', 'pcsCount', 'noofpcs', 'no_of_pcs', 'pieces', 'pcs', 'complaintpcs', 'complaint_pcs'],
+  immediateAction: ['immediateaction', 'immediate_action', 'immediateAction', 'immediateactiontaken', 'immediate_action_taken'],
+  rootCause: ['rootcause', 'root_cause', 'rootCause', 'rootcauseofcomplaint', 'root_cause_of_complaint'],
+  correctiveAction: ['correctiveaction', 'corrective_action', 'correctiveAction', 'correctiveactiontakenonrootcause', 'corrective_action_taken_on_root_cause', 'corrective_action_taken'],
+  pendingAction: ['pendingaction', 'pending_action', 'pendingAction', 'pendingactionifany', 'pending_action_if_any'],
+  effectiveAfterThreeMonths: ['effectiveafterthreemonths', 'effective_after_three_months', 'effectiveAfterThreeMonths', 'whethereffectiveafterthreemonths', 'whether_effective_after_three_months'],
+  closedOn: ['closedon', 'closed_on', 'closedOn', 'closeddate', 'closed_date'],
+  dateTime: ['datetime', 'date_time', 'dateTime', 'dateandtime', 'date_and_time', 'complaintdate', 'complaint_date'],
+  images: [
+    'images', 'image', 'attachedimages', 'attachedimage', 'attached_images', 'attached images', 'attachedphoto', 'attachedphotos', 'attached_photos', 'attached photos', 'photos', 'photo', 'evidence', 'photoevidence', 'photo_evidence', 'complaintimages', 'complaintphotos', 'complaint_images', 'complaint_photos', 'attachments', 'attachment', 'attachmenturl', 'attachment_url', 'photolink', 'imagelink', 'drivelink', 'driveurl', 'drive_url', 'fileurl', 'file_url', 'files', 'file'
+  ]
+};
+
+const CANONICAL_NORM_MAP = new Map<string, string[]>();
+Object.entries(CANONICAL_KEYS).forEach(([canonical, synonyms]) => {
+  synonyms.forEach(syn => {
+    const norm = syn.toLowerCase().replace(/[^a-z0-9]/g, '');
+    if (!norm) return;
+    const list = CANONICAL_NORM_MAP.get(norm) || [];
+    if (!list.includes(canonical)) list.push(canonical);
+    CANONICAL_NORM_MAP.set(norm, list);
+  });
+});
+
+const isBlankVal = (v: any) => {
+  if (v === undefined || v === null) return true;
+  if (typeof v === 'string') {
+    const s = v.trim();
+    return s === '' || s === '-' || s === '[]' || s === '{}' || s === 'null' || s === 'undefined';
+  }
+  if (Array.isArray(v)) return v.length === 0;
+  if (typeof v === 'object') return Object.keys(v).length === 0;
+  return false;
+};
 
 const HOURLY_ROUNDS = [
   { index: 1, label: '9 TO 10' },
@@ -180,12 +243,32 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
   const [loading, setLoading] = useState(true);
   const [refreshKey, setRefreshKey] = useState(0);
   const [searchTerm, setSearchTerm] = useState('');
+  const [debouncedSearch, setDebouncedSearch] = useState('');
   const [activeSearch, setActiveSearch] = useState('');
   const [selectedZone, setSelectedZone] = useState<string>(isCommonOrAdmin ? (globalZone || 'ALL') : userAssignedZone);
   const [selectedItem, setSelectedItem] = useState<string>('ALL');
+  const [selectedItemType, setSelectedItemType] = useState<string>('ALL');
   const [selectedMatrixDate, setSelectedMatrixDate] = useState<string>('ALL');
+  const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_ROWS);
+  const loadMoreRef = useRef<HTMLTableRowElement | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState<{ isOpen: boolean; row: any }>({ isOpen: false, row: null });
   const [deleting, setDeleting] = useState(false);
+
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      setDebouncedSearch(searchTerm);
+    }, 150);
+    return () => clearTimeout(timer);
+  }, [searchTerm]);
+
+  useEffect(() => {
+    setSelectedItemType('ALL');
+    setVisibleCount(INITIAL_VISIBLE_ROWS);
+  }, [id]);
+
+  useEffect(() => {
+    setVisibleCount(INITIAL_VISIBLE_ROWS);
+  }, [selectedZone, selectedItem, selectedItemType, debouncedSearch, activeSearch]);
   const [isExportingImage, setIsExportingImage] = useState(false);
   const [lightboxData, setLightboxData] = useState<{
     images: any[];
@@ -283,15 +366,13 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
   }, [globalZone, isCommonOrAdmin, userAssignedZone]);
 
   useEffect(() => {
-    fetchData(true);
+    fetchData(false);
   }, [id, selectedZone, selectedItem, refreshKey]);
 
   const fetchData = async (forceRefresh = false) => {
-    if (forceRefresh) {
-      api.clearCache();
-    }
     setLoading(true);
     setActiveSearch(searchTerm); // Sync active search with term on fetch or button click
+    setDebouncedSearch(searchTerm);
     console.log(`[DataView] Fetching data for id: ${id}`, { selectedZone, selectedItem, forceRefresh });
     const sheetMapping: { [key: string]: string } = {
       'B1': 'api_getMaterialData',
@@ -311,8 +392,16 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
       return;
     }
 
+    if (forceRefresh) {
+      api.clearCache(sheetMapping[id]);
+    }
+
     try {
-      const res = await api.run(sheetMapping[id] as any, { zone: id === 'B9' ? 'ALL' : selectedZone, item: selectedItem });
+      const res = await api.run(sheetMapping[id] as any, {
+        zone: id === 'B9' ? 'ALL' : selectedZone,
+        item: selectedItem,
+        ...(forceRefresh ? { forceRefresh: true } : {})
+      });
       console.log(`[DataView] Received response for ${id}:`, res);
       
       if (res && res.success === false) {
@@ -485,6 +574,13 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
 
   const normalizedData = useMemo(() => {
     if (!Array.isArray(data)) return [];
+    const woMap = new Map<string, string>();
+    (workorders || []).forEach((w: any) => {
+      if (!w) return;
+      if (w.id && w.workorderNumber) woMap.set(String(w.id), String(w.workorderNumber));
+      if (w.workorderNumber) woMap.set(String(w.workorderNumber), String(w.workorderNumber));
+    });
+
     return data.map(r => {
       if (!r) return null;
       const row = { ...r };
@@ -494,77 +590,30 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
         row.id = row.ID;
       }
 
-      // Dynamic comprehensive synonym map for key unification
-      const canonicalKeys: { [canonical: string]: string[] } = {
-        wo: ['wo', 'workorder', 'workordernumber', 'workorderno', 'wonum', 'wonumber', 'workorderNo', 'workOrderNumber', 'work_order_number', 'wo_number', 'woNo', 'wono', 'WO'],
-        totalQty: ['totalqty', 'orderqty', 'order_qty', 'orderquantity', 'quantity', 'totalQty', 'orderQty', 'orderQuantity', 'receivedquantity', 'receivedqty', 'received_qty', 'receivedQuantity'],
-        checkedQty: ['checkedqty', 'pcschecked', 'pcs_checked', 'checkedquantity', 'checked_quantity', 'pcscheckedqty', 'totalaudited', 'totalchecked', 'auditedqty', 'totalcheckedqty', 'CHECKEDQTY', 'pcsChecked', 'checkedQty', 'checkedQuantity'],
-        reworkQty: ['reworkqty', 'rework_qty', 'reworkqty', 'reworkQty', 'rework'],
-        rejectedQty: ['rejectedqty', 'rejected_qty', 'rejectedquantity', 'rejected_quantity', 'failqty', 'fail_qty', 'complaintpcs', 'complaint_pcs', 'rejected', 'reject', 'failedqty', 'failQty', 'complaintPcs', 'REJECTEDQTY', 'REJECTED_QTY'],
-        passQty: ['passqty', 'passedquantity', 'passquantity', 'passedqty', 'pass', 'passed', 'approvedqty', 'okqty', 'okquantity', 'passedqty', 'PASSQTY', 'passQty', 'passedQty'],
-        style: ['style', 'stylename', 'style_name', 'styles', 'stylenames', 'styleName'],
-        color: ['color', 'colour', 'colors', 'colours'],
-        size: ['size', 'sizes'],
-        cupsize: ['cupsize', 'cup', 'cups', 'cupSize', 'cup_size'],
-        relaxingTime: ['relaxingtime', 'relaxtime', 'relax_time', 'relaxingTime', 'relaxTime', 'relaxationTime', 'relaxationtime'],
-        receivedDate: ['receiveddate', 'received_date', 'receivedDate', 'date_received', 'received_date_time'],
-        checkingDate: ['checkingdate', 'checkeddate', 'checkdate', 'checking_date', 'checked_date', 'checkingDate'],
-        itemRemarks: ['itemremarks', 'itemremark', 'item_remarks', 'item_remark', 'itemRemarks', 'itemRemark'],
-        generalRemarks: ['generalremarks', 'generalremark', 'general_remarks', 'general_remark', 'generalRemarks', 'generalRemark'],
-        remarks: ['remarks', 'remark', 'notes', 'note', 'comments', 'comment'],
-        zone: ['zone', 'zones', 'location', 'factory', 'branch', 'ZONE', 'Zone', 'Location', 'LOCATION', 'Factory', 'Branch'],
-        unit: ['unit', 'units', 'UNIT', 'Unit', 'line', 'Line', 'location', 'Location'],
-        line: ['line', 'lines'],
-        worker: ['worker', 'operator', 'operatorname', 'operator_name', 'workername', 'worker_name', 'WORKER', 'Worker', 'operatorName', 'workerName'],
-        materialType: ['materialtype', 'material_type', 'materialcategory', 'material_category', 'materialType', 'materialCategory'],
-        customerName: ['customername', 'customer_name', 'customer', 'customerName', 'shop', 'distributor', 'customer_shop_distributor', 'customershopdistributor', 'customer_shop', 'customershop'],
-        complaintDetails: ['complaintdetails', 'complaint_details', 'complaintDetails', 'details_of_complaint', 'detailsofcomplaint', 'complaint', 'details', 'defectdetails', 'defect_details'],
-        pcsCount: ['pcscount', 'pcs_count', 'pcsCount', 'noofpcs', 'no_of_pcs', 'pieces', 'pcs', 'complaintpcs', 'complaint_pcs'],
-        immediateAction: ['immediateaction', 'immediate_action', 'immediateAction', 'immediateactiontaken', 'immediate_action_taken'],
-        rootCause: ['rootcause', 'root_cause', 'rootCause', 'rootcauseofcomplaint', 'root_cause_of_complaint'],
-        correctiveAction: ['correctiveaction', 'corrective_action', 'correctiveAction', 'correctiveactiontakenonrootcause', 'corrective_action_taken_on_root_cause', 'corrective_action_taken'],
-        pendingAction: ['pendingaction', 'pending_action', 'pendingAction', 'pendingactionifany', 'pending_action_if_any'],
-        effectiveAfterThreeMonths: ['effectiveafterthreemonths', 'effective_after_three_months', 'effectiveAfterThreeMonths', 'whethereffectiveafterthreemonths', 'whether_effective_after_three_months'],
-        closedOn: ['closedon', 'closed_on', 'closedOn', 'closeddate', 'closed_date'],
-        dateTime: ['datetime', 'date_time', 'dateTime', 'dateandtime', 'date_and_time', 'complaintdate', 'complaint_date'],
-        images: [
-          'images', 'image', 'attachedimages', 'attachedimage', 'attached_images', 'attached images', 'attachedphoto', 'attachedphotos', 'attached_photos', 'attached photos', 'photos', 'photo', 'evidence', 'photoevidence', 'photo_evidence', 'complaintimages', 'complaintphotos', 'complaint_images', 'complaint_photos', 'attachments', 'attachment', 'attachmenturl', 'attachment_url', 'photolink', 'imagelink', 'drivelink', 'driveurl', 'drive_url', 'fileurl', 'file_url', 'files', 'file'
-        ]
-      };
-
-      const isBlankVal = (v: any) => {
-        if (v === undefined || v === null) return true;
-        if (typeof v === 'string') {
-          const s = v.trim();
-          return s === '' || s === '-' || s === '[]' || s === '{}' || s === 'null' || s === 'undefined';
-        }
-        if (Array.isArray(v)) return v.length === 0;
-        if (typeof v === 'object') return Object.keys(v).length === 0;
-        return false;
-      };
-
-      // For each canonical target, find and unify matching keys in the row
-      Object.entries(canonicalKeys).forEach(([canonical, synonyms]) => {
-        const matchedKeys = Object.keys(row).filter(k => {
-          if (k === canonical) return false; // Don't match itself
-          const kNorm = k.toLowerCase().replace(/[^a-z0-9]/g, '');
-          return synonyms.some(syn => syn.toLowerCase().replace(/[^a-z0-9]/g, '') === kNorm);
-        });
-        
-        matchedKeys.forEach(k => {
-          if (isBlankVal(row[canonical]) && !isBlankVal(row[k])) {
-            row[canonical] = row[k];
+      // O(K) hash-based canonical synonym unification instead of scanning regexes per key
+      const keys = Object.keys(row);
+      for (let i = 0; i < keys.length; i++) {
+        const k = keys[i];
+        const val = row[k];
+        if (isBlankVal(val)) continue;
+        const kNorm = k.toLowerCase().replace(/[^a-z0-9]/g, '');
+        const targets = CANONICAL_NORM_MAP.get(kNorm);
+        if (!targets) continue;
+        for (let t = 0; t < targets.length; t++) {
+          const canonical = targets[t];
+          if (k !== canonical && isBlankVal(row[canonical])) {
+            row[canonical] = val;
           }
-        });
-      });
+        }
+      }
 
       // Ensure workorder number is resolved from internal wo- id if available
       const rawWo = row.workorderNumber || row.wo;
       if (rawWo && String(rawWo).startsWith('wo-')) {
-        const match = (workorders || []).find((w: any) => w.id === rawWo || w.workorderNumber === rawWo);
-        if (match?.workorderNumber) {
-          row.workorderNumber = match.workorderNumber;
-          row.wo = match.workorderNumber;
+        const resolved = woMap.get(String(rawWo));
+        if (resolved) {
+          row.workorderNumber = resolved;
+          row.wo = resolved;
         }
       }
 
@@ -588,27 +637,48 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
     }).filter(Boolean) as any[];
   }, [data, workorders, id]);
 
+  const availableItemTypesForB1 = useMemo(() => {
+    if (id !== 'B1') return [];
+    const seen = new Set<string>(MATERIAL_ITEM_TYPES);
+    if (Array.isArray(normalizedData)) {
+      for (let i = 0; i < normalizedData.length; i++) {
+        const val = String(normalizedData[i]?.itemType || '').trim().toUpperCase();
+        if (val) seen.add(val);
+      }
+    }
+    return Array.from(seen);
+  }, [id, normalizedData]);
+
   const filteredData = useMemo(() => {
     if (!Array.isArray(normalizedData)) return [];
+    const effectiveSearch = debouncedSearch || activeSearch;
+    const itemTypeTarget = selectedItemType.trim().toUpperCase();
     const matched = normalizedData.filter(row => {
       if (!row) return false;
       // Zone filter with resilient, strict matching
       const zoneMatch = id === 'B9' || isRecordMatchingZone(row, selectedZone || 'ALL', zoneMappings, workorders);
+      if (!zoneMatch) return false;
       
       // Item filter
       const itemMatch = selectedItem === 'ALL' || 
                         (row.item && row.item === selectedItem) ||
                         (row.items && row.items === selectedItem) ||
                         (row.itemName && row.itemName === selectedItem);
+      if (!itemMatch) return false;
 
-      const searchMatch = flexibleSearchMatch(row, searchTerm || activeSearch);
+      // Item Type filter (Material Report B1)
+      if (id === 'B1' && itemTypeTarget !== 'ALL') {
+        const rowItemType = String(row.itemType || '').trim().toUpperCase();
+        if (rowItemType !== itemTypeTarget) return false;
+      }
 
-      return zoneMatch && itemMatch && searchMatch;
+      return flexibleSearchMatch(row, effectiveSearch);
     });
 
-    const seenKeys = new Set();
-    const result: any[] = [];
-    matched.forEach((row, idx) => {
+    const seenKeys = new Set<string>();
+    const withTs: { row: any; ts: number }[] = [];
+    for (let idx = 0; idx < matched.length; idx++) {
+      const row = matched[idx];
       // Build a comprehensive unique key that covers all modules (Material, Cutting, Inline, Endline, AQL, Final, Workorder, Complaints)
       const uid = row.id || row.ID || row.uuid;
       const specificKey = uid 
@@ -619,19 +689,17 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
       
       if (!seenKeys.has(finalKey)) {
         seenKeys.add(finalKey);
-        result.push(row);
+        const rawTs = row.timestamp || row.dateTime || row.checkingDate || row.date || row.createdAt || 0;
+        const parsedTs = rawTs ? (Date.parse(String(rawTs)) || 0) : 0;
+        withTs.push({ row, ts: parsedTs });
       }
-    });
+    }
 
-    // Always sort newest entries first so they appear immediately at the top of the ledger in B Module
-    result.sort((a, b) => {
-      const timeA = new Date(a.timestamp || a.dateTime || a.checkingDate || a.date || a.createdAt || 0).getTime() || 0;
-      const timeB = new Date(b.timestamp || b.dateTime || b.checkingDate || b.date || b.createdAt || 0).getTime() || 0;
-      return timeB - timeA;
-    });
+    // Always sort newest entries first using pre-parsed timestamps
+    withTs.sort((a, b) => b.ts - a.ts);
 
-    return result;
-  }, [normalizedData, selectedZone, selectedItem, activeSearch, searchTerm, zoneMappings, workorders, id]);
+    return withTs.map(entry => entry.row);
+  }, [normalizedData, selectedZone, selectedItem, selectedItemType, activeSearch, debouncedSearch, zoneMappings, workorders, id]);
 
   const uniqueDatesInInline = useMemo(() => {
     if (id !== 'B3' || !Array.isArray(normalizedData)) return [];
@@ -777,6 +845,7 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
         'billNo',
         'grn',
         'materialType',
+        'itemType',
         'itemName',
         'totalQty',
         'checkedQty',
@@ -933,10 +1002,11 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
 
     const targetOrder = customOrders[id];
 
+    if (targetOrder && (filteredData.length === 0 || id === 'B2' || id === 'B1' || id === 'B7')) {
+      return targetOrder.filter(k => !hiddenColumns.includes(k));
+    }
+
     if (filteredData.length === 0) {
-      if (targetOrder) {
-        return targetOrder.filter(k => !hiddenColumns.includes(k));
-      }
       return [];
     }
 
@@ -954,9 +1024,6 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
     
     if (targetOrder) {
       const filteredTarget = targetOrder.filter(k => !hiddenColumns.includes(k));
-      if (id === 'B2' || id === 'B1' || id === 'B7') {
-        return filteredTarget;
-      }
       const remainingHeaders = Array.from(allKeys).filter(k => !targetOrder.includes(k));
       return [...filteredTarget, ...remainingHeaders];
     }
@@ -973,8 +1040,29 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
     });
   }, [filteredData, id, hiddenColumns]);
 
-  // Data to display in the table
+  // Continuous down-by-down display with progressive auto-append while scrolling for large datasets
   const displayData = filteredData;
+  const visibleData = useMemo(() => {
+    if (displayData.length <= visibleCount) return displayData;
+    return displayData.slice(0, visibleCount);
+  }, [displayData, visibleCount]);
+
+  useEffect(() => {
+    if (visibleCount >= displayData.length) return;
+    const sentinel = loadMoreRef.current;
+    if (!sentinel) return;
+
+    const observer = new IntersectionObserver(
+      (entries) => {
+        if (entries.some(entry => entry.isIntersecting)) {
+          setVisibleCount(prev => Math.min(prev + LOAD_MORE_STEP, displayData.length));
+        }
+      },
+      { rootMargin: '900px' }
+    );
+    observer.observe(sentinel);
+    return () => observer.disconnect();
+  }, [visibleCount, displayData.length]);
 
   const formatHeaderLabel = (h: string) => {
     const mappings: { [key: string]: string } = {
@@ -1008,6 +1096,8 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
       inspector: 'INSPECTOR',
       materialType: 'MATERIAL TYPE',
       materialCategory: 'MATERIAL TYPE',
+      itemType: 'ITEM TYPE',
+      itemCategory: 'ITEM TYPE',
       createdBy: 'CREATED BY',
       creator: 'CREATED BY',
       userCode: 'USER CODE',
@@ -1314,6 +1404,21 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
               ))}
             </SearchableSelect>
           </div>
+          {id === 'B1' && (
+            <div className="flex items-center gap-2">
+              <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Item Type:</span>
+              <SearchableSelect
+                className="py-1 px-3 text-xs w-44 font-bold bg-white border border-slate-200 rounded-lg shadow-sm"
+                value={selectedItemType}
+                onChange={e => setSelectedItemType(e.target.value)}
+              >
+                <option value="ALL">ALL ITEM TYPES</option>
+                {availableItemTypesForB1.map((t: string) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </SearchableSelect>
+            </div>
+          )}
         </div>
         <div className="flex items-center gap-3 w-full md:w-auto">
           <div className="flex items-center gap-2 bg-slate-100 rounded-xl p-1 pr-2 w-full md:w-64">
@@ -1577,11 +1682,11 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
             </tr>
           </thead>
           <tbody>
-            {displayData.length === 0 ? (
+            {visibleData.length === 0 ? (
               <tr><td colSpan={headers.length + (id === 'B9' || user.role === 'ADMIN' ? 1 : 0)} className="p-10 text-center text-slate-400 italic text-sm">No data matches your filters.</td></tr>
             ) : (
-              displayData.map((row, i) => (
-                <tr key={i} className="border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
+              visibleData.map((row, i) => (
+                <tr key={row.id || i} className="border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
                   {headers.map(h => (
                     <td key={h} className="p-3 text-xs text-slate-650 dark:text-slate-300 font-medium">
                       {renderCellContent(h, row[h], row)}
@@ -1614,6 +1719,13 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
                   )}
                 </tr>
               ))
+            )}
+            {visibleCount < displayData.length && (
+              <tr ref={loadMoreRef}>
+                <td colSpan={headers.length + (id === 'B9' || user.role === 'ADMIN' ? 1 : 0)} className="p-3 text-center text-[11px] font-bold text-slate-400">
+                  Loading more records ({visibleData.length.toLocaleString()} / {displayData.length.toLocaleString()})...
+                </td>
+              </tr>
             )}
           </tbody>
         </table>

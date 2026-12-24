@@ -13,6 +13,15 @@ export const UNITS: string[] = [
 export const ROLES = ["ADMIN", "USER", "WORKORDER"];
 export const SUPPLIERS: string[] = [];
 export const ITEMS: string[] = [];
+export const MATERIAL_ITEM_TYPES: string[] = [
+  "CLOTH",
+  "ELASTIC",
+  "HOOK & EYE",
+  "CUP",
+  "THREAD",
+  "ADJUSTER",
+  "OTHER ACCESSORIES"
+];
 export const COLORS = [
   "BLACK",
   "WHITE",

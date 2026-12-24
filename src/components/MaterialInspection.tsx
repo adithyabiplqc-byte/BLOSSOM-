@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { api } from '../services/api';
-import { SUPPLIERS, ITEMS, ZONES } from '../constants';
+import { SUPPLIERS, ITEMS, ZONES, MATERIAL_ITEM_TYPES } from '../constants';
 import Icon from './Icon';
 import SearchableSelect from './SearchableSelect';
 import { parseSettingList, getEffectiveZones, getDropboxList } from '../utils/settingUtils';
@@ -31,6 +31,11 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
     return getDropboxList(settings, 'ITEMS', ITEMS);
   }, [settings]);
 
+  const currentItemTypes = useMemo(() => {
+    const extra = getDropboxList(settings, 'ITEM_TYPE', []);
+    return Array.from(new Set([...MATERIAL_ITEM_TYPES, ...extra.filter((t: string) => !MATERIAL_ITEM_TYPES.includes(t.toUpperCase()))]));
+  }, [settings]);
+
   const currentZones = useMemo(() => {
     const userZone = String(user?.zone || user?.location || '').trim().toUpperCase();
     if (user?.role !== 'ADMIN' && user?.zone !== 'COMMON' && userZone && userZone !== 'SYSTEM') {
@@ -50,6 +55,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
     supplierName: '',
     grn: '',
     materialType: '',
+    itemType: '',
     receivedDate: new Date().toISOString().split('T')[0],
     checkingDate: new Date().toISOString().split('T')[0],
     remarks: ''
@@ -140,6 +146,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
       supplierName: '',
       grn: '',
       materialType: '',
+      itemType: '',
       receivedDate: new Date().toISOString().split('T')[0],
       checkingDate: new Date().toISOString().split('T')[0],
       remarks: ''
@@ -173,6 +180,10 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
     if (!header.materialType || !header.materialType.trim() || header.materialType.toLowerCase().includes('select')) {
       errors['materialType'] = true;
       missingFields.push('Material Type');
+    }
+    if (!header.itemType || !header.itemType.trim() || header.itemType.toLowerCase().includes('select')) {
+      errors['itemType'] = true;
+      missingFields.push('Item Type');
     }
     if (!header.receivedDate || !header.receivedDate.trim()) {
       errors['receivedDate'] = true;
@@ -375,38 +386,60 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
           </SearchableSelect>
         </div>
 
-        {/* Received Date */}
+        {/* Item Type (near Material Type) */}
         <div className="space-y-1">
           <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest ml-1">
-            Received Date
+            Item Type
           </label>
-          <input 
-            type="date" 
-            value={header.receivedDate} 
-            onChange={e => updateHeader('receivedDate', e.target.value)} 
+          <SearchableSelect 
+            value={header.itemType} 
+            onChange={e => updateHeader('itemType', e.target.value)} 
             className={`w-full bg-white dark:bg-slate-900 border-2 rounded-xl text-xs font-bold py-2 px-3 outline-none transition-all ${
-              validationErrors['receivedDate'] 
+              validationErrors['itemType'] 
                 ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950' 
                 : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
             }`}
-          />
+          >
+            <option value="">Select Item Type...</option>
+            {currentItemTypes.map((t: string) => <option key={t} value={t}>{t}</option>)}
+          </SearchableSelect>
         </div>
 
-        {/* Checked Date */}
-        <div className="space-y-1">
-          <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest ml-1">
-            Checked Date
-          </label>
-          <input 
-            type="date" 
-            value={header.checkingDate} 
-            onChange={e => updateHeader('checkingDate', e.target.value)} 
-            className={`w-full bg-white dark:bg-slate-900 border-2 rounded-xl text-xs font-bold py-2 px-3 outline-none transition-all ${
-              validationErrors['checkingDate'] 
-                ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950' 
-                : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
-            }`}
-          />
+        {/* Received Date & Checked Date in same line */}
+        <div className="md:col-span-3 grid grid-cols-2 gap-4 md:gap-6">
+          {/* Received Date */}
+          <div className="space-y-1">
+            <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest ml-1">
+              Received Date
+            </label>
+            <input 
+              type="date" 
+              value={header.receivedDate} 
+              onChange={e => updateHeader('receivedDate', e.target.value)} 
+              className={`w-full bg-white dark:bg-slate-900 border-2 rounded-xl text-xs font-bold py-2 px-3 outline-none transition-all ${
+                validationErrors['receivedDate'] 
+                  ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950' 
+                  : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
+              }`}
+            />
+          </div>
+
+          {/* Checked Date */}
+          <div className="space-y-1">
+            <label className="text-[10px] font-black text-slate-500 dark:text-slate-400 uppercase tracking-widest ml-1">
+              Checked Date
+            </label>
+            <input 
+              type="date" 
+              value={header.checkingDate} 
+              onChange={e => updateHeader('checkingDate', e.target.value)} 
+              className={`w-full bg-white dark:bg-slate-900 border-2 rounded-xl text-xs font-bold py-2 px-3 outline-none transition-all ${
+                validationErrors['checkingDate'] 
+                  ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950' 
+                  : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
+              }`}
+            />
+          </div>
         </div>
       </div>
 

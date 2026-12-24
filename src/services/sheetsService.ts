@@ -19,6 +19,7 @@ export function areSynonyms(h1: string, h2: string): boolean {
     ['passedquantity', 'passquantity', 'passqty', 'passedqty', 'pass', 'passed', 'approvedqty', 'okqty', 'okquantity'],
     ['rejectedquantity', 'rejectquantity', 'failquantity', 'failqty', 'failedpieces', 'rejected', 'reject', 'failedqty'],
     ['materialtype', 'material_type', 'materialcategory', 'material_category', 'type', 'mat_type'],
+    ['itemtype', 'item_type', 'itemcategory', 'item_category'],
     ['remarks', 'remark', 'notes', 'note', 'itemremarks', 'generalremarks', 'comments', 'comment'],
     ['style', 'stylename', 'style_name', 'styles', 'stylenames'],
     ['color', 'colour', 'colors', 'colours'],
@@ -62,6 +63,10 @@ export function resolveSynonymValue(header: string, record: any): any {
     {
       canonical: 'materialtype',
       synonyms: ['materialtype', 'material_type', 'materialcategory', 'material_category', 'type', 'mat_type']
+    },
+    {
+      canonical: 'itemtype',
+      synonyms: ['itemtype', 'item_type', 'itemcategory', 'item_category']
     },
     {
       canonical: 'location',
@@ -1303,7 +1308,7 @@ export const sheetsService = {
 
     if (headers.length === 0) {
       if (normSheet.indexOf('MATERIAL') !== -1 || normResolved.indexOf('MATERIAL') !== -1) {
-        headers = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'itemName', 'style', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
+        headers = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemType', 'itemName', 'style', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
       } else if (isUserSheet) {
         headers = ['userCode', 'username', 'password', 'role', 'location', 'zone', 'restrictions', 'canDownload'];
       } else {
@@ -1323,6 +1328,18 @@ export const sheetsService = {
         await this.request(`${spreadsheetId}/values/${encodeURIComponent(resolvedName)}!${nextColChar}1?valueInputOption=USER_ENTERED`, {
           method: 'PUT',
           body: JSON.stringify({ values: [['zone']] })
+        });
+      }
+    } else if (normSheet.indexOf('MATERIAL') !== -1 || normResolved.indexOf('MATERIAL') !== -1) {
+      const normHeaders = headers.map(h => String(h || '').trim().toLowerCase().replace(/[^a-z0-9]/g, ''));
+      if (normHeaders.indexOf('itemtype') === -1 && normHeaders.indexOf('itemcategory') === -1) {
+        const colIdx = headers.length;
+        const nextColChar = colIdx < 26 ? String.fromCharCode(65 + colIdx) : `A${String.fromCharCode(65 + colIdx - 26)}`;
+        headers.push('itemType');
+        sheetHeadersCache.set(resolvedName, { headers: [...headers], timestamp: Date.now() });
+        await this.request(`${spreadsheetId}/values/${encodeURIComponent(resolvedName)}!${nextColChar}1?valueInputOption=USER_ENTERED`, {
+          method: 'PUT',
+          body: JSON.stringify({ values: [['itemType']] })
         });
       }
     }

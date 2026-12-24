@@ -1,7 +1,11 @@
 import express from "express";
 import path from "path";
 import fs from "fs";
+import { gzip } from "zlib";
+import { promisify } from "util";
 import { GoogleGenAI } from "@google/genai";
+
+const gzipAsync = promisify(gzip);
 import { INITIAL_DB } from "./src/data/initialDb.ts";
 import { ZONES, UNITS, SUPPLIERS, ITEMS, COLORS, SIZES, CUPSIZES, DEFECTS, OPERATIONS, MACHINES, STYLES, LINES } from "./src/constants.ts";
 
@@ -9,7 +13,7 @@ const CONFIG_FILE = path.join(process.cwd(), ".gas_url");
 const CONFIG_DRIVE_FILE = path.join(process.cwd(), ".gas_drive_url");
 const SPREADSHEET_FILE = path.join(process.cwd(), ".gas_spreadsheet_id");
 
-const USER_SHEET_URL = "https://script.google.com/macros/s/AKfycbwD3IeBv1QR7HQWmkpUfoczTBMtQ25WH-UErE49nROivXok18L2iBYcVXJ977KrqvhxTQ/exec";
+const USER_SHEET_URL = "https://script.google.com/macros/s/AKfycbzbwSmIV36YrA1ONNA1T6Qrv5Mg9j9uZz1SFPy1ulfPzosmPdfxtC-CKd-Cbxp_Oq60UA/exec";
 const USER_DRIVE_URL = "https://script.google.com/macros/s/AKfycbyKWMLBVEs8L_5K-j4COuyNUGxngjs0NlG2Um3RuXwZZmIM5-lAof3sEfONj581y-lJ/exec";
 
 const HARDCODED_GAS_URLS = [USER_SHEET_URL];
@@ -18,7 +22,7 @@ const HARDCODED_DRIVE_URL = USER_DRIVE_URL;
 
 // Auto-initialize connection configuration files on container boot so every device works out of the box
 try {
-  if (!fs.existsSync(CONFIG_FILE) || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzyJE21jeRLP") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbxd") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwK") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzr") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzk") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwovJafP") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwYSCpiux23UQp0I66XtYLC0STD494rcPN7FmOe6JsW4qym_gLbdNkpqvizbGKSfVqs")) {
+  if (!fs.existsSync(CONFIG_FILE) || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzyJE21jeRLP") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbxd") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwK") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzr") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzk") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwovJafP") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwD3") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwYSCpiux23UQp0I66XtYLC0STD494rcPN7FmOe6JsW4qym_gLbdNkpqvizbGKSfVqs")) {
     fs.writeFileSync(CONFIG_FILE, USER_SHEET_URL);
     console.log("[BOOT CONFIG] Auto-initialized permanent Google Sheets URL:", USER_SHEET_URL);
   }
@@ -108,12 +112,104 @@ async function checkFirestoreAvailability(): Promise<boolean> {
   return isFirestoreAvailable;
 }
 
-// High-performance response cache for read queries
+// High-performance response cache + SWR + in-flight coalescing for read queries
 const apiReadCache = new Map<string, { timestamp: number; data: any }>();
-const READ_CACHE_TTL = 10000; // 10s short TTL, invalidated immediately on any write or forceRefresh
+const inFlightGasReads = new Map<string, Promise<any>>();
+const READ_CACHE_TTL = 45000; // 45s fresh TTL, invalidated immediately on any write or forceRefresh
+const SLOW_META_CACHE_TTL = 120000; // 120s fresh TTL for zone mappings & settings
+const MATERIAL_CACHE_TTL = 5 * 60 * 1000; // 5m fresh TTL for 10k+ Material dataset (background synced + instant write invalidation)
+const SWR_MAX_AGE = 15 * 60 * 1000; // 15 minutes stale-while-revalidate window
+const lastSyncByAction = new Map<string, number>();
+
+function getCanonicalSyncAction(action: string): string {
+  if (action === 'api_get8ROUNDSYSTEMData') return 'api_getInlineData';
+  if (action === 'api_getZoneMapping') return 'api_getZoneMappings';
+  return action;
+}
+
+function getCacheTtlForAction(action: string): number {
+  if (action === 'api_getMaterialData') {
+    return MATERIAL_CACHE_TTL;
+  }
+  if (
+    action === 'api_getZoneMappings' ||
+    action === 'api_getZoneMapping' ||
+    action === 'api_getUserSettings' ||
+    action === 'api_getGlobalSettings'
+  ) {
+    return SLOW_META_CACHE_TTL;
+  }
+  return READ_CACHE_TTL;
+}
 
 function clearApiReadCache() {
   apiReadCache.clear();
+  lastSyncByAction.clear();
+}
+
+function compactSettingsObject(raw: any, dropSuppliersAlias: boolean = false): any {
+  if (!raw || typeof raw !== 'object') return raw;
+  const s = { ...raw };
+  if ((!Array.isArray(s.ITEMS) || s.ITEMS.length === 0)) {
+    const altItems = s.ITEM || s['ITEM NAME'] || s.ITEM_NAME;
+    if (Array.isArray(altItems) && altItems.length > 0) {
+      s.ITEMS = altItems;
+    }
+  }
+  delete s.ITEM;
+  delete s['ITEM NAME'];
+  delete s.ITEM_NAME;
+
+  if ((!Array.isArray(s.SUPPLIER) || s.SUPPLIER.length === 0)) {
+    const altSup = s.SUPPLIERS || s['SUPPLIER NAME'] || s.SUPPLIER_NAME;
+    if (Array.isArray(altSup) && altSup.length > 0) {
+      s.SUPPLIER = altSup;
+    }
+  }
+  delete s['SUPPLIER NAME'];
+  delete s.SUPPLIER_NAME;
+  if (dropSuppliersAlias && Array.isArray(s.SUPPLIER)) {
+    delete s.SUPPLIERS;
+  }
+  return s;
+}
+
+function compactOutgoingPayload(action: string, data: any): any {
+  if (!data || typeof data !== 'object') return data;
+  if (action === 'api_getInitialData' && data.settings && typeof data.settings === 'object') {
+    return {
+      ...data,
+      settings: compactSettingsObject(data.settings, true)
+    };
+  }
+  if (action === 'api_getUserSettings' || action === 'api_getGlobalSettings') {
+    if (data.settings && typeof data.settings === 'object') {
+      return { ...data, settings: compactSettingsObject(data.settings, true) };
+    }
+    return compactSettingsObject(data, true);
+  }
+  return data;
+}
+
+function buildNormalizedReadCacheKey(action: string, params: any[], spreadsheetId: string = ''): string {
+  const sanitized = Array.isArray(params)
+    ? params.map((p: any) => {
+        if (p && typeof p === 'object' && !Array.isArray(p) && 'forceRefresh' in p) {
+          const { forceRefresh, ...rest } = p;
+          return rest;
+        }
+        return p;
+      })
+    : [];
+
+  if (action === 'api_getInitialData') {
+    const p0 = sanitized[0];
+    const zone = String((typeof p0 === 'string' ? p0 : p0?.zone) || 'ALL').trim().toUpperCase() || 'ALL';
+    const userCode = String((typeof p0 === 'object' && p0?.userCode) ? p0.userCode : '').trim().toUpperCase();
+    return `${action}_Z:${zone}_U:${userCode}_${spreadsheetId}`;
+  }
+
+  return `${action}_${JSON.stringify(sanitized)}_${spreadsheetId}`;
 }
 
 // Circuit Breaker & Fast-Fail URL Health Tracker
@@ -175,124 +271,228 @@ function mergeServerRecords(existing: any[] = [], incoming: any[] = []) {
   return Array.from(map.values());
 }
 
-// Background sync from Google Sheets into local mirror to ensure 100% data freshness and availability
-async function syncGoogleSheetsData(quiet: boolean = false) {
+function resolveActiveSheetUrl(): string {
+  let url = USER_SHEET_URL;
   try {
-    let url = USER_SHEET_URL;
-    try {
-      if (fs.existsSync(CONFIG_FILE)) {
-        const fileUrl = fs.readFileSync(CONFIG_FILE, 'utf8').trim();
-        if (fileUrl && fileUrl.startsWith("https://script.google.com/macros/s/")) {
-          url = fileUrl;
-        }
-      }
-    } catch (e) {}
-    if (!quiet) console.log("[SYNC] Performing live data sync from Google Sheets via", url);
-
-    async function callSheet(action: string, params: any[] = [{ zone: "ALL" }]) {
-      const controller = new AbortController();
-      const timeoutId = setTimeout(() => controller.abort(), 28000);
-      try {
-        const res = await fetch(url, {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ action, params }),
-          redirect: 'follow',
-          signal: controller.signal as any
-        });
-        clearTimeout(timeoutId);
-        if (!res.ok) return null;
-        const text = await res.text();
-        if (text.trim().startsWith("<") || text.includes("Page not found")) return null;
-        return JSON.parse(text);
-      } catch (err) {
-        clearTimeout(timeoutId);
-        return null;
+    if (fs.existsSync(CONFIG_FILE)) {
+      const fileUrl = fs.readFileSync(CONFIG_FILE, 'utf8').trim();
+      if (fileUrl && fileUrl.startsWith("https://script.google.com/macros/s/")) {
+        url = fileUrl;
       }
     }
-
-    const db = readLocalDb();
-
-    const initData = await callSheet("api_getInitialData", [{ zone: "ALL" }]);
-    if (initData) {
-      if (Array.isArray(initData.users) && initData.users.length > 0) {
-        db.users = mergePendingServerUserWrites(initData.users);
-      }
-      if (Array.isArray(initData.workorders)) {
-        db.workorders = reconcileRemoteWithLocal('workorders', db.workorders, initData.workorders, db);
-      }
-      if (initData.settings && !initData.settings.__isUserSettings) {
-        db.settings = db.settings || {};
-        db.settings["GLOBAL"] = initData.settings;
-        db.settings["SETTINGS"] = initData.settings;
-      }
-    }
-
-    const wos = await callSheet("api_getWorkorders", [{ zone: "ALL" }]);
-    if (Array.isArray(wos)) {
-      db.workorders = reconcileRemoteWithLocal('workorders', db.workorders, wos, db);
-    }
-
-    const mat = await callSheet("api_getMaterialData");
-    if (Array.isArray(mat)) {
-      db.material_reports = reconcileRemoteWithLocal('material_reports', db.material_reports, mat, db);
-    }
-
-    const cut = await callSheet("api_getCuttingData");
-    if (Array.isArray(cut)) {
-      db.cutting_reports = reconcileRemoteWithLocal('cutting_reports', db.cutting_reports, cut, db);
-    }
-
-    const inline = await callSheet("api_getInlineData");
-    if (Array.isArray(inline)) {
-      db.sewing_reports = reconcileRemoteWithLocal('sewing_reports', db.sewing_reports, inline, db);
-    }
-
-    const endline = await callSheet("api_getEndlineData");
-    if (Array.isArray(endline)) {
-      db.endline_reports = reconcileRemoteWithLocal('endline_reports', db.endline_reports, endline, db);
-    }
-
-    const aql = await callSheet("api_getAQLData");
-    if (Array.isArray(aql)) {
-      db.aql_reports = reconcileRemoteWithLocal('aql_reports', db.aql_reports, aql, db);
-    }
-
-    const finalAudit = await callSheet("api_getFinalAuditData");
-    if (Array.isArray(finalAudit)) {
-      db.final_reports = reconcileRemoteWithLocal('final_reports', db.final_reports, finalAudit, db);
-    }
-
-    const sop = await callSheet("api_getREPORTS_SOPData");
-    if (Array.isArray(sop)) {
-      db.reports_sop = reconcileRemoteWithLocal('reports_sop', db.reports_sop, sop, db);
-    }
-
-    const zones = await callSheet("api_getZoneMappings");
-    if (Array.isArray(zones)) {
-      db.zone = zones;
-    }
-
-    const logs = await callSheet("api_getAdminLogs");
-    if (Array.isArray(logs)) {
-      db.admin_logs = logs;
-    }
-
-    const complaints = await callSheet("api_getCustomerComplaints");
-    if (Array.isArray(complaints)) {
-      db.customer_complaints = reconcileRemoteWithLocal('customer_complaints', db.customer_complaints, complaints, db);
-    }
-
-    writeLocalDb(db);
-    clearApiReadCache();
-    if (!quiet) console.log(`[SYNC] Live Google Sheets sync complete! Users: ${db.users?.length || 0}, Workorders: ${db.workorders?.length || 0}, Material: ${db.material_reports?.length || 0}, Cutting: ${db.cutting_reports?.length || 0}, Zones: ${db.zone?.length || 0}`);
-  } catch (syncErr: any) {
-    console.warn("[SYNC] Live Google Sheets sync notice:", syncErr.message);
-  }
+  } catch (e) {}
+  return url;
 }
 
-// Initial sync on startup and repeat every 5 minutes in background
-setTimeout(() => syncGoogleSheetsData(false), 2000);
+function resolveDefaultSpreadsheetId(): string {
+  try {
+    if (fs.existsSync(SPREADSHEET_FILE)) {
+      const s = fs.readFileSync(SPREADSHEET_FILE, 'utf8').trim();
+      if (s) return s;
+    }
+  } catch (e) {}
+  return process.env.VITE_SPREADSHEET_ID || "BOUND_TO_SCRIPT";
+}
+
+// Background sync from Google Sheets into local mirror + warm API read cache (batched in parallel + isolated heavy wave)
+let activeSyncPromise: Promise<void> | null = null;
+async function syncGoogleSheetsData(quiet: boolean = false) {
+  if (activeSyncPromise) return activeSyncPromise;
+  activeSyncPromise = (async () => {
+    try {
+      const url = resolveActiveSheetUrl();
+      const spreadsheetId = resolveDefaultSpreadsheetId();
+      if (!quiet) console.log("[SYNC] Performing live parallel data sync from Google Sheets via", url);
+
+      async function callSheet(action: string, params: any[] = [{ zone: "ALL" }], timeoutMs: number = 45000) {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+        try {
+          const res = await fetch(url, {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ action, params }),
+            redirect: 'follow',
+            signal: controller.signal as any
+          });
+          clearTimeout(timeoutId);
+          if (!res.ok) return null;
+          const text = await res.text();
+          if (text.trim().startsWith("<") || text.includes("Page not found")) return null;
+          return JSON.parse(text);
+        } catch (err) {
+          clearTimeout(timeoutId);
+          return null;
+        }
+      }
+
+      const db = readLocalDb();
+
+      // Wave 1: Fast critical startup payloads in parallel
+      const [initData, zones, wos, cut, inline] = await Promise.all([
+        callSheet("api_getInitialData", [{ zone: "ALL" }], 45000),
+        callSheet("api_getZoneMappings", [], 45000),
+        callSheet("api_getWorkorders", [{ zone: "ALL" }], 45000),
+        callSheet("api_getCuttingData", [], 45000),
+        callSheet("api_getInlineData", [], 45000)
+      ]);
+
+      if (initData) {
+        if (Array.isArray(initData.users) && initData.users.length > 0) {
+          db.users = mergePendingServerUserWrites(initData.users);
+          initData.users = db.users;
+        }
+        if (Array.isArray(initData.workorders)) {
+          db.workorders = reconcileRemoteWithLocal('workorders', db.workorders, initData.workorders, db);
+        }
+        if (initData.settings && !initData.settings.__isUserSettings) {
+          const compacted = compactSettingsObject(initData.settings, false);
+          db.settings = db.settings || {};
+          db.settings["GLOBAL"] = compacted;
+          db.settings["SETTINGS"] = compacted;
+        }
+        if (Array.isArray(initData.zone) && initData.zone.length > 0) {
+          db.zone = initData.zone;
+        }
+        const compactedInit = compactOutgoingPayload('api_getInitialData', initData);
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getInitialData', [{ zone: "ALL" }], spreadsheetId), {
+          timestamp: Date.now(),
+          data: compactedInit
+        });
+        lastSyncByAction.set('api_getInitialData', Date.now());
+      }
+
+      if (Array.isArray(zones)) {
+        db.zone = zones;
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getZoneMappings', [], spreadsheetId), {
+          timestamp: Date.now(),
+          data: zones
+        });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getZoneMappings', [{ zone: "ALL" }], spreadsheetId), {
+          timestamp: Date.now(),
+          data: zones
+        });
+        lastSyncByAction.set('api_getZoneMappings', Date.now());
+      }
+
+      if (Array.isArray(wos)) {
+        db.workorders = reconcileRemoteWithLocal('workorders', db.workorders, wos, db);
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getWorkorders', [{ zone: "ALL" }], spreadsheetId), {
+          timestamp: Date.now(),
+          data: db.workorders
+        });
+        lastSyncByAction.set('api_getWorkorders', Date.now());
+      }
+      if (Array.isArray(cut)) {
+        db.cutting_reports = reconcileRemoteWithLocal('cutting_reports', db.cutting_reports, cut, db);
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getCuttingData', [{ zone: "ALL", item: "ALL" }], spreadsheetId), {
+          timestamp: Date.now(),
+          data: db.cutting_reports
+        });
+        lastSyncByAction.set('api_getCuttingData', Date.now());
+      }
+      if (Array.isArray(inline)) {
+        db.sewing_reports = reconcileRemoteWithLocal('sewing_reports', db.sewing_reports, inline, db);
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getInlineData', [{ zone: "ALL", item: "ALL" }], spreadsheetId), {
+          timestamp: Date.now(),
+          data: db.sewing_reports
+        });
+        lastSyncByAction.set('api_getInlineData', Date.now());
+      }
+
+      // Wave 2: Secondary modules in parallel
+      const [endline, aql, finalAudit, sop, logs, complaints] = await Promise.all([
+        callSheet("api_getEndlineData", [], 45000),
+        callSheet("api_getAQLData", [], 45000),
+        callSheet("api_getFinalAuditData", [], 45000),
+        callSheet("api_getREPORTS_SOPData", [], 45000),
+        callSheet("api_getAdminLogs", [], 60000),
+        callSheet("api_getCustomerComplaints", [], 45000)
+      ]);
+
+      if (Array.isArray(endline)) {
+        db.endline_reports = reconcileRemoteWithLocal('endline_reports', db.endline_reports, endline, db);
+        lastSyncByAction.set('api_getEndlineData', Date.now());
+      }
+      if (Array.isArray(aql)) {
+        db.aql_reports = reconcileRemoteWithLocal('aql_reports', db.aql_reports, aql, db);
+        lastSyncByAction.set('api_getAQLData', Date.now());
+      }
+      if (Array.isArray(finalAudit)) {
+        db.final_reports = reconcileRemoteWithLocal('final_reports', db.final_reports, finalAudit, db);
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getFinalAuditData', [{ zone: "ALL", item: "ALL" }], spreadsheetId), {
+          timestamp: Date.now(),
+          data: db.final_reports
+        });
+        lastSyncByAction.set('api_getFinalAuditData', Date.now());
+      }
+      if (Array.isArray(sop)) {
+        db.reports_sop = reconcileRemoteWithLocal('reports_sop', db.reports_sop, sop, db);
+        lastSyncByAction.set('api_getREPORTS_SOPData', Date.now());
+      }
+      if (Array.isArray(logs)) {
+        db.admin_logs = logs;
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getAdminLogs', [], spreadsheetId), {
+          timestamp: Date.now(),
+          data: logs
+        });
+        lastSyncByAction.set('api_getAdminLogs', Date.now());
+      }
+      if (Array.isArray(complaints)) {
+        db.customer_complaints = reconcileRemoteWithLocal('customer_complaints', db.customer_complaints, complaints, db);
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getCustomerComplaints', [{ zone: "ALL", item: "ALL" }], spreadsheetId), {
+          timestamp: Date.now(),
+          data: db.customer_complaints
+        });
+        lastSyncByAction.set('api_getCustomerComplaints', Date.now());
+      }
+
+      writeLocalDb(db, false);
+      if (Array.isArray(db.endline_reports)) {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getEndlineData', [{ zone: "ALL", item: "ALL" }], spreadsheetId), {
+          timestamp: Date.now(),
+          data: db.endline_reports
+        });
+      }
+      if (Array.isArray(db.aql_reports)) {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getAQLData', [{ zone: "ALL", item: "ALL" }], spreadsheetId), {
+          timestamp: Date.now(),
+          data: db.aql_reports
+        });
+      }
+
+      // Wave 3: Heavy Material Inspection dataset (10,000+ rows across zoned sheets) runs ALONE with generous 240s timeout so GAS is never starved
+      const mat = await callSheet("api_getMaterialData", [], 240000);
+      if (Array.isArray(mat) && mat.length > 0) {
+        const latestDb = readLocalDb();
+        latestDb.material_reports = reconcileRemoteWithLocal('material_reports', latestDb.material_reports, mat, latestDb);
+        const nowMat = Date.now();
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getMaterialData', [{ zone: "ALL", item: "ALL" }], spreadsheetId), {
+          timestamp: nowMat,
+          data: latestDb.material_reports
+        });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getMaterialData', [], spreadsheetId), {
+          timestamp: nowMat,
+          data: latestDb.material_reports
+        });
+        lastSyncByAction.set('api_getMaterialData', nowMat);
+        writeLocalDb(latestDb, false);
+      }
+
+      if (!quiet) {
+        const finalDb = readLocalDb();
+        console.log(`[SYNC] Live Google Sheets parallel sync complete! Users: ${finalDb.users?.length || 0}, Workorders: ${finalDb.workorders?.length || 0}, Material: ${finalDb.material_reports?.length || 0}, Cutting: ${finalDb.cutting_reports?.length || 0}, Zones: ${finalDb.zone?.length || 0}`);
+      }
+    } catch (syncErr: any) {
+      console.warn("[SYNC] Live Google Sheets sync notice:", syncErr.message);
+    } finally {
+      activeSyncPromise = null;
+    }
+  })();
+  return activeSyncPromise;
+}
+
+// Background sync every 5 minutes (boot prewarm runs immediately inside startServer)
 setInterval(() => syncGoogleSheetsData(true), 5 * 60 * 1000);
 
 async function getFirestoreConfig() {
@@ -310,7 +510,7 @@ async function getFirestoreConfig() {
     if (fs.existsSync(SPREADSHEET_FILE)) localSpreadsheetId = fs.readFileSync(SPREADSHEET_FILE, 'utf8').trim();
     if (fs.existsSync(CONFIG_DRIVE_FILE)) localGasDriveUrl = fs.readFileSync(CONFIG_DRIVE_FILE, 'utf8').trim();
 
-    if (localGasUrl && !localGasUrl.includes("AKfycbwK") && !localGasUrl.includes("AKfycbzr") && !localGasUrl.includes("AKfycbwovJafP")) {
+    if (localGasUrl && !localGasUrl.includes("AKfycbwK") && !localGasUrl.includes("AKfycbzr") && !localGasUrl.includes("AKfycbwovJafP") && !localGasUrl.includes("AKfycbwD3")) {
       cachedFsConfig = { gasUrl: localGasUrl, spreadsheetId: localSpreadsheetId || "BOUND_TO_SCRIPT", gasDriveUrl: localGasDriveUrl };
     }
   } catch (e) {}
@@ -463,7 +663,52 @@ function sanitizeEndlineData(db: any) {
   });
 }
 
+let cachedLocalDb: any = null;
+let pendingDiskWriteTimer: NodeJS.Timeout | null = null;
+
+function scheduleLocalDbWrite(data: any) {
+  cachedLocalDb = data;
+  if (pendingDiskWriteTimer) {
+    clearTimeout(pendingDiskWriteTimer);
+  }
+  pendingDiskWriteTimer = setTimeout(() => {
+    pendingDiskWriteTimer = null;
+    fs.promises.writeFile(LOCAL_DB_FILE, JSON.stringify(data), 'utf8').catch((e: any) => {
+      console.error("[LOCAL DB] Async write warning:", e?.message);
+    });
+  }, 350);
+}
+
+function normalizeDbSettingsShape(parsed: any) {
+  if (!parsed || !parsed.settings || typeof parsed.settings !== 'object') return;
+  for (const k of Object.keys(parsed.settings)) {
+    const entry = parsed.settings[k];
+    if (entry && typeof entry === 'object' && !Array.isArray(entry)) {
+      parsed.settings[k] = compactSettingsObject(entry, false);
+    }
+  }
+  parsed.settings.SETTINGS = parsed.settings.SETTINGS || {};
+  parsed.settings.GLOBAL = parsed.settings.GLOBAL || {};
+  parsed.settings.ITEMS = parsed.settings.ITEMS || parsed.settings.SETTINGS.ITEMS || parsed.settings.GLOBAL.ITEMS || [];
+  parsed.settings.SUPPLIERS = parsed.settings.SUPPLIERS || parsed.settings.SUPPLIER || parsed.settings.SETTINGS.SUPPLIERS || parsed.settings.SETTINGS.SUPPLIER || [];
+  parsed.settings.SUPPLIER = parsed.settings.SUPPLIERS;
+  delete parsed.settings.ITEM;
+  delete parsed.settings['ITEM NAME'];
+  delete parsed.settings.ITEM_NAME;
+  delete parsed.settings['SUPPLIER NAME'];
+  delete parsed.settings.SUPPLIER_NAME;
+  parsed.settings.SETTINGS.ITEMS = parsed.settings.ITEMS;
+  parsed.settings.SETTINGS.SUPPLIERS = parsed.settings.SUPPLIERS;
+  parsed.settings.SETTINGS.SUPPLIER = parsed.settings.SUPPLIERS;
+  parsed.settings.GLOBAL.ITEMS = parsed.settings.ITEMS;
+  parsed.settings.GLOBAL.SUPPLIERS = parsed.settings.SUPPLIERS;
+  parsed.settings.GLOBAL.SUPPLIER = parsed.settings.SUPPLIERS;
+}
+
 function readLocalDb(): any {
+  if (cachedLocalDb) {
+    return cachedLocalDb;
+  }
   try {
     if (fs.existsSync(LOCAL_DB_FILE)) {
       const content = fs.readFileSync(LOCAL_DB_FILE, 'utf8');
@@ -499,23 +744,10 @@ function readLocalDb(): any {
             parsed.settings = JSON.parse(JSON.stringify(INITIAL_DB.settings));
           }
 
-          // Master common ITEMS and SUPPLIERS are purely dynamic and fed via dedicated sheets
-          if (parsed.settings) {
-            parsed.settings.SETTINGS = parsed.settings.SETTINGS || {};
-            parsed.settings.GLOBAL = parsed.settings.GLOBAL || {};
-            parsed.settings.ITEMS = parsed.settings.ITEMS || parsed.settings.SETTINGS.ITEMS || parsed.settings.GLOBAL.ITEMS || [];
-            parsed.settings.SUPPLIERS = parsed.settings.SUPPLIERS || parsed.settings.SUPPLIER || parsed.settings.SETTINGS.SUPPLIERS || parsed.settings.SETTINGS.SUPPLIER || [];
-            parsed.settings.SUPPLIER = parsed.settings.SUPPLIERS;
-            parsed.settings.SETTINGS.ITEMS = parsed.settings.ITEMS;
-            parsed.settings.SETTINGS.SUPPLIERS = parsed.settings.SUPPLIERS;
-            parsed.settings.SETTINGS.SUPPLIER = parsed.settings.SUPPLIERS;
-            parsed.settings.GLOBAL.ITEMS = parsed.settings.ITEMS;
-            parsed.settings.GLOBAL.SUPPLIERS = parsed.settings.SUPPLIERS;
-            parsed.settings.GLOBAL.SUPPLIER = parsed.settings.SUPPLIERS;
-          }
-
+          normalizeDbSettingsShape(parsed);
           parsed._pending_ids = parsed._pending_ids || {};
           sanitizeEndlineData(parsed);
+          cachedLocalDb = parsed;
           return parsed;
         }
       }
@@ -532,6 +764,7 @@ function readLocalDb(): any {
     setAt: '',
     setBy: ''
   };
+  cachedLocalDb = seed;
   writeLocalDb(seed);
   return seed;
 }
@@ -567,19 +800,17 @@ function registerUserPresence(userData: any) {
 
   activeUsers.set(userCode, record);
 
-  // Also persist to local db presence map so multi-process and server reloads preserve online sessions
+  // Update in-memory DB presence map without synchronous disk I/O
   try {
     const db = readLocalDb();
     db.presence = db.presence || {};
     db.presence[userCode] = record;
-    // Periodically prune old records (> 5 mins)
     const cutoff = Date.now() - 5 * 60 * 1000;
     for (const [k, v] of Object.entries(db.presence as Record<string, any>)) {
       if (!v || !v.lastSeen || v.lastSeen < cutoff) {
         delete db.presence[k];
       }
     }
-    fs.writeFileSync(LOCAL_DB_FILE, JSON.stringify(db, null, 2), 'utf8');
   } catch (e) {}
 }
 
@@ -1421,9 +1652,8 @@ async function pullFromFirestore() {
   }
   if (changed) {
     console.log("[FIRESTORE PULL] Local DB successfully updated and synchronized with Firestore cloud documents.");
-    try {
-      fs.writeFileSync(LOCAL_DB_FILE, JSON.stringify(db, null, 2), 'utf8');
-    } catch (e) {}
+    cachedLocalDb = db;
+    scheduleLocalDbWrite(db);
   }
 }
 
@@ -1441,13 +1671,19 @@ async function maybePullFromFirestore() {
   }
 }
 
-function writeLocalDb(data: any) {
+function writeLocalDb(data: any, clearReadCache: boolean = true) {
   try {
-    clearApiReadCache();
-    fs.writeFileSync(LOCAL_DB_FILE, JSON.stringify(data, null, 2), 'utf8');
-    for (const table of TABLES) {
-      if (data[table] !== undefined) {
-        pushTableToFirestore(table, data[table]);
+    if (clearReadCache) {
+      clearApiReadCache();
+    }
+    normalizeDbSettingsShape(data);
+    sanitizeEndlineData(data);
+    scheduleLocalDbWrite(data);
+    if (isFirestoreAvailable) {
+      for (const table of TABLES) {
+        if (data[table] !== undefined) {
+          pushTableToFirestore(table, data[table]);
+        }
       }
     }
   } catch (e) {
@@ -1636,7 +1872,7 @@ function dedupeUsersByCode(users: any[]): any[] {
   return ordered;
 }
 
-const PRESERVED_EMPTY_IF_REMOTE_EMPTY = new Set(['reports_sop', 'endline_reports', 'aql_reports']);
+const PRESERVED_EMPTY_IF_REMOTE_EMPTY = new Set(['reports_sop', 'endline_reports', 'aql_reports', 'material_reports']);
 
 function reconcileRemoteWithLocal(key: string, localList: any[] = [], remoteList: any[] = [], db?: any): any[] {
   const remote = Array.isArray(remoteList) ? remoteList.filter((r: any) => r && typeof r === 'object' && r.id !== '__DELETED_SOP_IDS__') : [];
@@ -1647,6 +1883,11 @@ function reconcileRemoteWithLocal(key: string, localList: any[] = [], remoteList
 
   if (remote.length === 0 && PRESERVED_EMPTY_IF_REMOTE_EMPTY.has(key) && local.length > 0) {
     return local;
+  }
+
+  // Guard heavy Material collection against unexpectedly truncated remote responses
+  if (key === 'material_reports' && local.length > 500 && remote.length > 0 && remote.length < local.length * 0.5) {
+    return mergeServerRecords(local, remote);
   }
 
   const remoteKeys = new Set<string>();
@@ -2973,7 +3214,7 @@ function executeLocalAction(action: string, params: any[]): any {
 
     case 'api_saveMaterialReportBulk': {
       const data = params[0] || {};
-      const { zone, billNo, supplierName, grn, checkingDate, receivedDate, remarks, inspector, timestamp, items } = data;
+      const { zone, billNo, supplierName, grn, materialType, materialCategory, itemType, checkingDate, receivedDate, remarks, inspector, timestamp, items } = data;
       if (!items || !Array.isArray(items)) return { success: true, count: 0 };
       
       const mappedItems = items.map((item: any) => ({
@@ -2983,6 +3224,8 @@ function executeLocalAction(action: string, params: any[]): any {
         grn: grn || "",
         receivedDate: receivedDate || "",
         checkingDate: checkingDate || "",
+        materialType: materialType || materialCategory || item.materialType || item.materialCategory || "Packing Material",
+        itemType: item.itemType || itemType || "",
         itemName: item.itemName || "",
         receivedQuantity: item.receivedQuantity || 0,
         checkedQuantity: item.checkedQuantity || 0,
@@ -3026,49 +3269,138 @@ function executeLocalAction(action: string, params: any[]): any {
 }
 
 async function startServer() {
-  // Ensure local DB is initialized on boot
-  readLocalDb();
-
-  // Check Firestore availability upfront to prevent connection errors if not provisioned
-  await checkFirestoreAvailability();
-
-  // Pull latest database from Firestore cloud if available
-  if (isFirestoreAvailable) {
-    console.log("[BOOT] Pulling latest table data from Firestore cloud database...");
-    await pullFromFirestore().catch(() => {});
-  }
-
-  // Perm-Sync Auto-Heal from Firestore on server boot!
-  // If the container restarts or gets redeployed, this pulls the saved Google Sheets credentials
-  // from Firestore and writes them back to the filesystem, keeping the connection permanent.
+  // Ensure local DB is initialized in RAM on boot and pre-warm read cache synchronously for <5ms first requests
+  const bootDb = readLocalDb();
   try {
-    const fsConfig = await getFirestoreConfig();
-    if (fsConfig) {
-      if (fsConfig.gasUrl && (fsConfig.gasUrl.includes("AKfycbzyJE21jeRLP") || fsConfig.gasUrl.includes("AKfycbwK") || fsConfig.gasUrl.includes("AKfycbwovJafP"))) {
-        await saveFirestoreConfig(USER_SHEET_URL, fsConfig.spreadsheetId || "BOUND_TO_SCRIPT", fsConfig.gasDriveUrl || "");
-        console.log(`[BOOT AUTO-HEAL] Updated Firestore GAS URL to new endpoint: ${USER_SHEET_URL}`);
-      } else if (fsConfig.gasUrl && !fs.existsSync(CONFIG_FILE)) {
-        fs.writeFileSync(CONFIG_FILE, fsConfig.gasUrl.trim());
-        console.log(`[BOOT AUTO-HEAL] Restored missing GAS URL from Firestore: ${fsConfig.gasUrl}`);
-      }
-      if (fsConfig.spreadsheetId && !fs.existsSync(SPREADSHEET_FILE)) {
-        fs.writeFileSync(SPREADSHEET_FILE, fsConfig.spreadsheetId.trim());
-        console.log(`[BOOT AUTO-HEAL] Restored missing SPREADSHEET ID from Firestore: ${fsConfig.spreadsheetId}`);
-      }
-      if (fsConfig.gasDriveUrl && !fs.existsSync(CONFIG_DRIVE_FILE)) {
-        fs.writeFileSync(CONFIG_DRIVE_FILE, fsConfig.gasDriveUrl.trim());
-        console.log(`[BOOT AUTO-HEAL] Restored missing GAS DRIVE URL from Firestore: ${fsConfig.gasDriveUrl}`);
-      }
+    const bootSpId = resolveDefaultSpreadsheetId();
+    const spIds = Array.from(new Set([bootSpId, ""]));
+    const bootTs = Date.now();
+    if (Array.isArray(bootDb.users) && bootDb.users.length > 0) {
+      const initPayload = compactOutgoingPayload('api_getInitialData', executeLocalAction('api_getInitialData', [{ zone: "ALL" }]));
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getInitialData', [{ zone: "ALL" }], sp), { timestamp: bootTs, data: initPayload });
+      });
     }
-  } catch (err: any) {
-    console.warn("[BOOT AUTO-HEAL] Non-blocking Firestore auto-heal warning:", err.message);
-  }
+    if (Array.isArray(bootDb.zone) && bootDb.zone.length > 0) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getZoneMappings', [], sp), { timestamp: bootTs, data: bootDb.zone });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getZoneMappings', [{ zone: "ALL" }], sp), { timestamp: bootTs, data: bootDb.zone });
+      });
+    }
+    if (Array.isArray(bootDb.workorders) && bootDb.workorders.length > 0) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getWorkorders', [{ zone: "ALL" }], sp), { timestamp: bootTs, data: bootDb.workorders });
+      });
+    }
+    if (Array.isArray(bootDb.cutting_reports) && bootDb.cutting_reports.length > 0) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getCuttingData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.cutting_reports });
+      });
+    }
+    if (Array.isArray(bootDb.sewing_reports) && bootDb.sewing_reports.length > 0) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getInlineData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.sewing_reports });
+      });
+    }
+    if (Array.isArray(bootDb.endline_reports) && bootDb.endline_reports.length > 0) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getEndlineData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.endline_reports });
+      });
+    }
+    if (Array.isArray(bootDb.aql_reports) && bootDb.aql_reports.length > 0) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getAQLData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.aql_reports });
+      });
+    }
+    if (Array.isArray(bootDb.final_reports) && bootDb.final_reports.length > 0) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getFinalAuditData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.final_reports });
+      });
+    }
+    if (Array.isArray(bootDb.customer_complaints) && bootDb.customer_complaints.length > 0) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getCustomerComplaints', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.customer_complaints });
+      });
+    }
+    if (Array.isArray(bootDb.material_reports) && bootDb.material_reports.length > 0) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getMaterialData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.material_reports });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getMaterialData', [], sp), { timestamp: bootTs, data: bootDb.material_reports });
+      });
+    }
+  } catch (bootCacheErr) {}
+
+  // Run Firestore checks & cloud auto-heal asynchronously so server binds to port 3000 immediately
+  (async () => {
+    try {
+      await checkFirestoreAvailability();
+      if (isFirestoreAvailable) {
+        console.log("[BOOT] Pulling latest table data from Firestore cloud database...");
+        await pullFromFirestore().catch(() => {});
+      }
+      const fsConfig = await getFirestoreConfig();
+      if (fsConfig) {
+        if (fsConfig.gasUrl && (fsConfig.gasUrl.includes("AKfycbzyJE21jeRLP") || fsConfig.gasUrl.includes("AKfycbwK") || fsConfig.gasUrl.includes("AKfycbwovJafP") || fsConfig.gasUrl.includes("AKfycbwD3"))) {
+          await saveFirestoreConfig(USER_SHEET_URL, fsConfig.spreadsheetId || "BOUND_TO_SCRIPT", fsConfig.gasDriveUrl || "");
+          console.log(`[BOOT AUTO-HEAL] Updated Firestore GAS URL to new endpoint: ${USER_SHEET_URL}`);
+        } else if (fsConfig.gasUrl && !fs.existsSync(CONFIG_FILE)) {
+          fs.writeFileSync(CONFIG_FILE, fsConfig.gasUrl.trim());
+          console.log(`[BOOT AUTO-HEAL] Restored missing GAS URL from Firestore: ${fsConfig.gasUrl}`);
+        }
+        if (fsConfig.spreadsheetId && !fs.existsSync(SPREADSHEET_FILE)) {
+          fs.writeFileSync(SPREADSHEET_FILE, fsConfig.spreadsheetId.trim());
+          console.log(`[BOOT AUTO-HEAL] Restored missing SPREADSHEET ID from Firestore: ${fsConfig.spreadsheetId}`);
+        }
+        if (fsConfig.gasDriveUrl && !fs.existsSync(CONFIG_DRIVE_FILE)) {
+          fs.writeFileSync(CONFIG_DRIVE_FILE, fsConfig.gasDriveUrl.trim());
+          console.log(`[BOOT AUTO-HEAL] Restored missing GAS DRIVE URL from Firestore: ${fsConfig.gasDriveUrl}`);
+        }
+      }
+    } catch (err: any) {
+      console.warn("[BOOT AUTO-HEAL] Non-blocking Firestore notice:", err.message);
+    }
+  })();
+
+  // Start immediate live Google Sheets pre-warming right away so first page load hits warm cache
+  syncGoogleSheetsData(false);
 
   const app = express();
   const PORT = 3000;
 
   app.use(express.json({ limit: '50mb' }));
   app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+
+  // Gzip compression for /api/* JSON payloads (> 1KB) without touching Vite middleware routes
+  app.use('/api', (req, res, next) => {
+    const acceptEncoding = String(req.headers['accept-encoding'] || '');
+    if (!acceptEncoding.includes('gzip')) {
+      return next();
+    }
+    const origJson = res.json.bind(res);
+    res.json = ((body: any) => {
+      try {
+        const jsonStr = JSON.stringify(body);
+        if (!jsonStr || Buffer.byteLength(jsonStr, 'utf8') < 1024) {
+          return origJson(body);
+        }
+        gzipAsync(jsonStr)
+          .then((compressed) => {
+            if (res.headersSent) return;
+            res.setHeader('Content-Encoding', 'gzip');
+            res.setHeader('Vary', 'Accept-Encoding');
+            res.setHeader('Content-Type', 'application/json; charset=utf-8');
+            res.send(compressed);
+          })
+          .catch(() => {
+            if (!res.headersSent) origJson(body);
+          });
+        return res;
+      } catch (e) {
+        return origJson(body);
+      }
+    }) as any;
+    next();
+  });
 
   // API Proxy for Google Apps Script
   app.get("/api/config", async (req, res) => {
@@ -3098,7 +3430,7 @@ async function startServer() {
       fsDriveUrl = fsConfig.gasDriveUrl || "";
 
       // Auto-heal local files from Firestore configuration independently
-      if (fsUrl && fsUrl !== fileUrl && !fsUrl.includes("AKfycbzyJE21jeRLP") && !fsUrl.includes("AKfycbwK") && !fsUrl.includes("AKfycbwovJafP")) {
+      if (fsUrl && fsUrl !== fileUrl && !fsUrl.includes("AKfycbzyJE21jeRLP") && !fsUrl.includes("AKfycbwK") && !fsUrl.includes("AKfycbwovJafP") && !fsUrl.includes("AKfycbwD3")) {
         try {
           fs.writeFileSync(CONFIG_FILE, fsUrl.trim());
           console.log(`[AUTO-HEAL SERVER] Recreated CONFIG_FILE from Firestore: ${fsUrl}`);
@@ -3386,9 +3718,9 @@ async function startServer() {
       activeUsers.delete(code);
       try {
         const db = readLocalDb();
-        if (db.presence) {
+        if (db.presence && db.presence[code]) {
           delete db.presence[code];
-          fs.writeFileSync(LOCAL_DB_FILE, JSON.stringify(db, null, 2), 'utf8');
+          scheduleLocalDbWrite(db);
         }
       } catch (e) {}
     }
@@ -3582,16 +3914,7 @@ async function startServer() {
       const isReadAction = READ_ACTIONS.has(action);
       const isUploadAction = action === 'api_uploadSOPFile' || action === 'api_uploadComplaintImage';
       const forceRemote = bodyPayload.forceRefresh === true || (Array.isArray(bodyPayload.params) && bodyPayload.params.some((p: any) => p && typeof p === 'object' && p.forceRefresh === true));
-      const sanitizedCacheParams = Array.isArray(bodyPayload.params)
-        ? bodyPayload.params.map((p: any) => {
-            if (p && typeof p === 'object' && !Array.isArray(p) && 'forceRefresh' in p) {
-              const { forceRefresh, ...rest } = p;
-              return rest;
-            }
-            return p;
-          })
-        : [];
-      const cacheKey = isReadAction ? `${action}_${JSON.stringify(sanitizedCacheParams)}_${bodyPayload.spreadsheetId || ''}` : '';
+      const cacheKey = isReadAction ? buildNormalizedReadCacheKey(action, bodyPayload.params || [], bodyPayload.spreadsheetId || '') : '';
 
       const dedupeSopResult = (rawSop: any, db: any) => {
         const deletedList = db.deleted_sop_ids || [];
@@ -3666,23 +3989,24 @@ async function startServer() {
               db.zone = parsed.zone;
             }
             if (parsed.settings && typeof parsed.settings === 'object') {
+              const compactedSettings = compactSettingsObject(parsed.settings, false);
               db.settings = db.settings || {};
               const reqUserCode = String(params?.[0]?.userCode || '').trim();
-              const isUserScoped = parsed.settings.__isUserSettings === true || (reqUserCode && String(params?.[0]?.role || '').toUpperCase() !== 'ADMIN');
+              const isUserScoped = compactedSettings.__isUserSettings === true || (reqUserCode && String(params?.[0]?.role || '').toUpperCase() !== 'ADMIN');
               if (reqUserCode && isUserScoped) {
-                db.settings[reqUserCode] = parsed.settings;
+                db.settings[reqUserCode] = compactedSettings;
               } else {
-                db.settings['GLOBAL'] = parsed.settings;
-                db.settings['SETTINGS'] = parsed.settings;
+                db.settings['GLOBAL'] = compactedSettings;
+                db.settings['SETTINGS'] = compactedSettings;
               }
-              if (Array.isArray(parsed.settings.ITEMS) && parsed.settings.ITEMS.length > 0) {
-                db.settings.ITEMS = parsed.settings.ITEMS;
+              if (Array.isArray(compactedSettings.ITEMS) && compactedSettings.ITEMS.length > 0) {
+                db.settings.ITEMS = compactedSettings.ITEMS;
                 db.settings['GLOBAL'] = db.settings['GLOBAL'] || {};
                 db.settings['SETTINGS'] = db.settings['SETTINGS'] || {};
-                db.settings['GLOBAL'].ITEMS = parsed.settings.ITEMS;
-                db.settings['SETTINGS'].ITEMS = parsed.settings.ITEMS;
+                db.settings['GLOBAL'].ITEMS = compactedSettings.ITEMS;
+                db.settings['SETTINGS'].ITEMS = compactedSettings.ITEMS;
               }
-              const sups = parsed.settings.SUPPLIERS || parsed.settings.SUPPLIER;
+              const sups = compactedSettings.SUPPLIERS || compactedSettings.SUPPLIER;
               if (Array.isArray(sups) && sups.length > 0) {
                 db.settings.SUPPLIERS = sups;
                 db.settings.SUPPLIER = sups;
@@ -3694,13 +4018,13 @@ async function startServer() {
                 db.settings['SETTINGS'].SUPPLIER = sups;
               }
             }
-            writeLocalDb(db);
-            return parsed;
+            writeLocalDb(db, false);
+            return compactOutgoingPayload(act, parsed);
           }
 
           if (act === 'api_getUsers' && Array.isArray(parsed)) {
             db.users = mergePendingServerUserWrites(parsed);
-            writeLocalDb(db);
+            writeLocalDb(db, false);
             return db.users;
           }
 
@@ -3711,7 +4035,7 @@ async function startServer() {
               if (typeof p === 'string') targetUser = p;
               else if (p && typeof p === 'object') targetUser = p.userCode || p.target || p.sheetName || 'GLOBAL';
             }
-            const settingsObj = (parsed.settings && typeof parsed.settings === 'object') ? parsed.settings : parsed;
+            const settingsObj = compactSettingsObject((parsed.settings && typeof parsed.settings === 'object') ? parsed.settings : parsed, false);
             db.settings = db.settings || {};
             db.settings[targetUser] = settingsObj;
             if (Array.isArray(settingsObj.ITEMS) && settingsObj.ITEMS.length > 0) {
@@ -3734,14 +4058,14 @@ async function startServer() {
                 db.users[uIdx].userSettings = settingsObj;
               }
             }
-            writeLocalDb(db);
-            return parsed;
+            writeLocalDb(db, false);
+            return compactOutgoingPayload(act, parsed);
           }
 
           if (Array.isArray(parsed)) {
             if (act === 'api_getWorkorders') {
               db.workorders = hasZoneFilter ? mergeZoned(db.workorders, parsed) : reconcileRemoteWithLocal('workorders', db.workorders, parsed, db);
-              writeLocalDb(db);
+              writeLocalDb(db, false);
               return hasZoneFilter ? parsed : db.workorders;
             }
             else if (act === 'api_getMaterialData') db.material_reports = hasZoneFilter ? mergeZoned(db.material_reports, parsed) : reconcileRemoteWithLocal('material_reports', db.material_reports, parsed, db);
@@ -3749,7 +4073,7 @@ async function startServer() {
             else if (act === 'api_getInlineData' || act === 'api_get8ROUNDSYSTEMData') db.sewing_reports = hasZoneFilter ? mergeZoned(db.sewing_reports, parsed) : reconcileRemoteWithLocal('sewing_reports', db.sewing_reports, parsed, db);
             else if (act === 'api_getEndlineData') {
               db.endline_reports = hasZoneFilter ? mergeZoned(db.endline_reports, parsed) : reconcileRemoteWithLocal('endline_reports', db.endline_reports, parsed, db);
-              writeLocalDb(db);
+              writeLocalDb(db, false);
               if (!hasZoneFilter) return db.endline_reports;
               const pZone = typeof params?.[0] === 'string' ? params[0] : params?.[0]?.zone;
               const zUp = String(pZone || '').trim().toUpperCase();
@@ -3757,7 +4081,7 @@ async function startServer() {
             }
             else if (act === 'api_getAQLData') {
               db.aql_reports = hasZoneFilter ? mergeZoned(db.aql_reports, parsed) : reconcileRemoteWithLocal('aql_reports', db.aql_reports, parsed, db);
-              writeLocalDb(db);
+              writeLocalDb(db, false);
               if (!hasZoneFilter) return db.aql_reports;
               const pZone = typeof params?.[0] === 'string' ? params[0] : params?.[0]?.zone;
               const zUp = String(pZone || '').trim().toUpperCase();
@@ -3767,92 +4091,166 @@ async function startServer() {
             else if (act === 'api_getREPORTS_SOPData') {
               const cleanSop = parsed.filter((r: any) => r && r.id !== '__DELETED_SOP_IDS__');
               db.reports_sop = hasZoneFilter ? mergeZoned(db.reports_sop, cleanSop) : reconcileRemoteWithLocal('reports_sop', db.reports_sop, cleanSop, db);
-              writeLocalDb(db);
+              writeLocalDb(db, false);
               return dedupeSopResult(db.reports_sop, db);
             }
             else if (act === 'api_getCustomerComplaints') db.customer_complaints = hasZoneFilter ? mergeZoned(db.customer_complaints, parsed) : reconcileRemoteWithLocal('customer_complaints', db.customer_complaints, parsed, db);
             else if (act === 'api_getZoneMappings' || act === 'api_getZoneMapping') db.zone = parsed;
             else if (act === 'api_getAdminLogs') db.admin_logs = parsed;
-            writeLocalDb(db);
+            writeLocalDb(db, false);
           }
-          return parsed;
+          return compactOutgoingPayload(act, parsed);
         } catch (syncErr) {
-          return parsed;
+          return compactOutgoingPayload(act, parsed);
         }
       };
 
+      const fetchAndCacheLiveGasRead = (): Promise<any> => {
+        const isMaterialRead = action === 'api_getMaterialData';
+        // Always fetch unfiltered Material dataset from GAS so all zones are hydrated & cached in one call,
+        // avoiding the 238s zone-filtered GAS query while still filtering accurately locally before returning.
+        const effectiveCacheKey = isMaterialRead
+          ? buildNormalizedReadCacheKey('api_getMaterialData', [], bodyPayload.spreadsheetId || '')
+          : cacheKey;
+
+        if (effectiveCacheKey && !forceRemote && inFlightGasReads.has(effectiveCacheKey)) {
+          return inFlightGasReads.get(effectiveCacheKey)!.then((resData) => {
+            if (isMaterialRead && Array.isArray(resData)) {
+              return compactOutgoingPayload(action, executeLocalAction(action, bodyPayload.params || []));
+            }
+            return resData;
+          });
+        }
+        const runFetch = (async () => {
+          const healthyUrls = candidateUrls.filter(isUrlHealthy);
+          const urlsToTry = healthyUrls.length > 0 ? healthyUrls : candidateUrls;
+          let responseData: any = null;
+          let success = false;
+          const upstreamPayload = isMaterialRead ? { ...bodyPayload, params: [] } : bodyPayload;
+
+          for (const targetUrl of urlsToTry) {
+            try {
+              const controller = new AbortController();
+              const timeoutDuration = isMaterialRead
+                ? 210000
+                : (action === 'api_getAdminLogs' || action === 'api_getInitialData' ? 60000 : 45000);
+              const timeoutId = setTimeout(() => controller.abort(), timeoutDuration);
+              const response = await fetch(targetUrl, {
+                method: "POST",
+                body: JSON.stringify(upstreamPayload),
+                headers: { "Content-Type": "application/json" },
+                redirect: 'follow',
+                signal: controller.signal as any
+              });
+              clearTimeout(timeoutId);
+
+              const text = await response.text();
+              if (text.trim().startsWith("<") || text.includes("Page not found") || text.includes("Sorry, unable to open")) {
+                markUrlHealth(targetUrl, false, "HTML 404 response");
+                continue;
+              }
+              if (response.ok) {
+                try {
+                  const parsed = JSON.parse(text);
+                  if (parsed && (parsed.success === true || (parsed.success !== false && !parsed.error))) {
+                    responseData = parsed;
+                    success = true;
+                    markUrlHealth(targetUrl, true);
+                    break;
+                  } else {
+                    markUrlHealth(targetUrl, false, parsed?.error || "success=false");
+                  }
+                } catch (pErr) {
+                  markUrlHealth(targetUrl, false, "Non-JSON response");
+                }
+              } else {
+                markUrlHealth(targetUrl, false, `HTTP ${response.status}`);
+              }
+            } catch (fetchErr: any) {
+              markUrlHealth(targetUrl, false, fetchErr.message);
+            }
+          }
+
+          if (success && responseData !== null && responseData !== undefined) {
+            const finalData = syncRemoteReadToLocalDb(action, upstreamPayload.params || [], responseData);
+            const nowTs = Date.now();
+            lastSyncByAction.set(getCanonicalSyncAction(action), nowTs);
+            if (effectiveCacheKey) {
+              apiReadCache.set(effectiveCacheKey, { timestamp: nowTs, data: finalData });
+            }
+            if (isMaterialRead && Array.isArray(finalData)) {
+              const zoneFiltered = compactOutgoingPayload(action, executeLocalAction(action, bodyPayload.params || []));
+              if (cacheKey && cacheKey !== effectiveCacheKey) {
+                apiReadCache.set(cacheKey, { timestamp: nowTs, data: zoneFiltered });
+              }
+              return zoneFiltered;
+            }
+            return finalData;
+          }
+          return null;
+        })();
+
+        if (effectiveCacheKey && !forceRemote) {
+          inFlightGasReads.set(effectiveCacheKey, runFetch);
+          runFetch.finally(() => {
+            if (inFlightGasReads.get(effectiveCacheKey) === runFetch) {
+              inFlightGasReads.delete(effectiveCacheKey);
+            }
+          });
+        }
+        return runFetch;
+      };
+
       if (isReadAction) {
+        const freshTtl = getCacheTtlForAction(action);
+        const canonAction = getCanonicalSyncAction(action);
+        const actionSyncTime = lastSyncByAction.get(canonAction) || 0;
+        const dbSnapshot = readLocalDb();
+        const hasWarmMaterial = action === 'api_getMaterialData' && Array.isArray(dbSnapshot?.material_reports) && dbSnapshot.material_reports.length > 0;
+
         if (forceRemote) {
           clearApiReadCache();
         } else if (cacheKey) {
           const cached = apiReadCache.get(cacheKey);
-          if (cached && (Date.now() - cached.timestamp < READ_CACHE_TTL)) {
-            return res.json(cached.data);
-          }
-        }
-
-        // Always query live Google Sheets first so data added/updated/deleted in Sheet or on any device reflects immediately
-        const healthyUrls = candidateUrls.filter(isUrlHealthy);
-        const urlsToTry = healthyUrls.length > 0 ? healthyUrls : candidateUrls;
-        let responseData: any = null;
-        let success = false;
-
-        for (const targetUrl of urlsToTry) {
-          try {
-            const controller = new AbortController();
-            const timeoutDuration = 25000;
-            const timeoutId = setTimeout(() => controller.abort(), timeoutDuration);
-            const response = await fetch(targetUrl, {
-              method: "POST",
-              body: JSON.stringify(bodyPayload),
-              headers: { "Content-Type": "application/json" },
-              redirect: 'follow',
-              signal: controller.signal as any
-            });
-            clearTimeout(timeoutId);
-
-            const text = await response.text();
-            if (text.trim().startsWith("<") || text.includes("Page not found") || text.includes("Sorry, unable to open")) {
-              markUrlHealth(targetUrl, false, "HTML 404 response");
-              continue;
+          if (cached) {
+            const age = Date.now() - cached.timestamp;
+            if (age < freshTtl) {
+              return res.json(cached.data);
             }
-            if (response.ok) {
-              try {
-                const parsed = JSON.parse(text);
-                if (parsed && (parsed.success === true || (parsed.success !== false && !parsed.error))) {
-                  responseData = parsed;
-                  success = true;
-                  markUrlHealth(targetUrl, true);
-                  break;
-                } else {
-                  markUrlHealth(targetUrl, false, parsed?.error || "success=false");
-                }
-              } catch (pErr) {
-                markUrlHealth(targetUrl, false, "Non-JSON response");
+            if (age < SWR_MAX_AGE) {
+              // Stale-While-Revalidate: respond instantly (<1ms) and refresh live Google Sheet in background
+              fetchAndCacheLiveGasRead().catch(() => {});
+              return res.json(cached.data);
+            }
+          }
+
+          // Serve immediately from hydrated local DB if this action synced recently OR Material DB is populated (>=1ms gzipped),
+          // while coalescing a background live refresh if stale.
+          if ((actionSyncTime > 0 && (Date.now() - actionSyncTime < freshTtl)) || hasWarmMaterial) {
+            const warmResult = compactOutgoingPayload(action, executeLocalAction(action, bodyPayload.params || []));
+            if (warmResult !== undefined && warmResult !== null) {
+              apiReadCache.set(cacheKey, {
+                timestamp: actionSyncTime > 0 ? actionSyncTime : Date.now() - freshTtl + 60000,
+                data: warmResult
+              });
+              if (actionSyncTime === 0 || (Date.now() - actionSyncTime >= freshTtl)) {
+                fetchAndCacheLiveGasRead().catch(() => {});
               }
-            } else {
-              markUrlHealth(targetUrl, false, `HTTP ${response.status}`);
+              return res.json(warmResult);
             }
-          } catch (fetchErr: any) {
-            markUrlHealth(targetUrl, false, fetchErr.message);
           }
         }
 
-        if (success && responseData !== null && responseData !== undefined) {
-          const finalData = syncRemoteReadToLocalDb(action, bodyPayload.params || [], responseData);
-          if (cacheKey) {
-            apiReadCache.set(cacheKey, { timestamp: Date.now(), data: finalData });
-          }
-          return res.json(finalData);
+        const liveData = await fetchAndCacheLiveGasRead();
+        if (liveData !== null && liveData !== undefined) {
+          return res.json(liveData);
         }
 
         // Fallback to local integrated DB ONLY if Google Apps Script was unreachable/slow
+        // Do NOT stamp this fallback into apiReadCache as a live fresh response
         try {
-          const localResult = executeLocalAction(action, bodyPayload.params || []);
+          const localResult = compactOutgoingPayload(action, executeLocalAction(action, bodyPayload.params || []));
           if (localResult !== undefined && localResult !== null) {
-            if (cacheKey) {
-              apiReadCache.set(cacheKey, { timestamp: Date.now(), data: localResult });
-            }
             return res.json(localResult);
           }
         } catch (localErr: any) {
@@ -3860,7 +4258,7 @@ async function startServer() {
         }
 
         if (action === 'api_getInitialData') {
-          return res.json(executeLocalAction('api_getInitialData', bodyPayload.params || []));
+          return res.json(compactOutgoingPayload(action, executeLocalAction('api_getInitialData', bodyPayload.params || [])));
         }
         return res.json([]);
       }

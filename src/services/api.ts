@@ -5,12 +5,12 @@ import { extractCleanDocumentUrl, extractDriveFileId, getDirectViewUrl, getDirec
 import { INITIAL_DB } from '../data/initialDb';
 import { normalizeRestrictions, normalizeCanDownload } from '../utils/restrictions';
 
-export const MASTER_SHEETS_URL = "https://script.google.com/macros/s/AKfycbwD3IeBv1QR7HQWmkpUfoczTBMtQ25WH-UErE49nROivXok18L2iBYcVXJ977KrqvhxTQ/exec";
+export const MASTER_SHEETS_URL = "https://script.google.com/macros/s/AKfycbzbwSmIV36YrA1ONNA1T6Qrv5Mg9j9uZz1SFPy1ulfPzosmPdfxtC-CKd-Cbxp_Oq60UA/exec";
 export const MASTER_DRIVE_URL = "https://script.google.com/macros/s/AKfycbyKWMLBVEs8L_5K-j4COuyNUGxngjs0NlG2Um3RuXwZZmIM5-lAof3sEfONj581y-lJ/exec";
 
 // Master Authoritative Google Apps Script endpoints (filters out stale or empty test environment URLs)
 const rawEnvUrl = (import.meta as any).env?.VITE_GAS_URL;
-export const DEFAULT_SHEETS_URL = (rawEnvUrl && !rawEnvUrl.includes("AKfycbwK") && !rawEnvUrl.includes("AKfycbzyJE21jeRLP") && !rawEnvUrl.includes("AKfycbwovJafP") && !rawEnvUrl.includes("REPLACE_WITH") && rawEnvUrl.startsWith("https://script.google.com/macros/s/"))
+export const DEFAULT_SHEETS_URL = (rawEnvUrl && !rawEnvUrl.includes("AKfycbwK") && !rawEnvUrl.includes("AKfycbzyJE21jeRLP") && !rawEnvUrl.includes("AKfycbwovJafP") && !rawEnvUrl.includes("AKfycbwD3") && !rawEnvUrl.includes("REPLACE_WITH") && rawEnvUrl.startsWith("https://script.google.com/macros/s/"))
   ? rawEnvUrl
   : MASTER_SHEETS_URL;
 
@@ -225,6 +225,23 @@ function initLocalDbFromStorage() {
 
 initLocalDbFromStorage();
 
+function safeWriteArrayCache(key: string, list: any[]) {
+  try {
+    if (key === 'bqos_cache_material' && INITIAL_DB) {
+      INITIAL_DB.material_reports = list as any;
+    }
+    const serialized = JSON.stringify(list);
+    if (serialized.length > 1500000) {
+      // Avoid QuotaExceededError and clear any older partial cache so stale subsets never replace memory data
+      localStorage.removeItem(key);
+      return;
+    }
+    localStorage.setItem(key, serialized);
+  } catch (e) {
+    try { localStorage.removeItem(key); } catch (rmErr) {}
+  }
+}
+
 // Fast local mutation handler to guarantee instant 0ms data entry and durability
 function applyLocalMutation(method: string, args: any[]): any {
   if (!INITIAL_DB) return { success: true };
@@ -232,7 +249,7 @@ function applyLocalMutation(method: string, args: any[]): any {
     switch (method) {
       case 'api_saveMaterialReportBulk': {
         const data = args[0] || {};
-        const { zone, billNo, supplierName, grn, checkingDate, receivedDate, remarks, inspector, timestamp, items } = data;
+        const { zone, billNo, supplierName, grn, materialType, materialCategory, itemType, checkingDate, receivedDate, remarks, inspector, timestamp, items } = data;
         if (Array.isArray(items)) {
           const mapped = items.map((item: any) => ({
             zone: zone || "",
@@ -241,6 +258,8 @@ function applyLocalMutation(method: string, args: any[]): any {
             grn: grn || "",
             receivedDate: receivedDate || "",
             checkingDate: checkingDate || "",
+            materialType: materialType || materialCategory || item.materialType || item.materialCategory || "Packing Material",
+            itemType: item.itemType || itemType || "",
             itemName: item.itemName || "",
             receivedQuantity: item.receivedQuantity || 0,
             checkedQuantity: item.checkedQuantity || 0,
@@ -254,7 +273,7 @@ function applyLocalMutation(method: string, args: any[]): any {
           }));
           INITIAL_DB.material_reports = INITIAL_DB.material_reports || [];
           INITIAL_DB.material_reports.unshift(...(mapped as any));
-          try { localStorage.setItem('bqos_cache_material', JSON.stringify(INITIAL_DB.material_reports)); } catch (e) {}
+          safeWriteArrayCache('bqos_cache_material', INITIAL_DB.material_reports);
         }
         return { success: true, count: items?.length || 0 };
       }
@@ -383,7 +402,7 @@ function applyLocalMutation(method: string, args: any[]): any {
         } else if (sheetName.includes('MATERIAL')) {
           INITIAL_DB.material_reports = INITIAL_DB.material_reports || [];
           INITIAL_DB.material_reports.unshift(...records);
-          try { localStorage.setItem('bqos_cache_material', JSON.stringify(INITIAL_DB.material_reports)); } catch (e) {}
+          safeWriteArrayCache('bqos_cache_material', INITIAL_DB.material_reports);
         } else if (sheetName.includes('CUTTING')) {
           INITIAL_DB.cutting_reports = INITIAL_DB.cutting_reports || [];
           INITIAL_DB.cutting_reports.unshift(...records);
@@ -483,7 +502,7 @@ function applyLocalMutation(method: string, args: any[]): any {
       case 'api_deleteMaterialData': {
         const id = String(args[0]);
         INITIAL_DB.material_reports = (INITIAL_DB.material_reports || []).filter((r: any) => String(r.id) !== id);
-        try { localStorage.setItem('bqos_cache_material', JSON.stringify(INITIAL_DB.material_reports)); } catch (e) {}
+        safeWriteArrayCache('bqos_cache_material', INITIAL_DB.material_reports);
         return { success: true };
       }
 
@@ -691,8 +710,36 @@ async function updateWorkorderStatus(woNum: string, nextStatus: string, woId?: s
 // Client-side cache and in-flight request deduplication map
 const clientReadCache = new Map<string, { timestamp: number; data: any }>();
 const inFlightRequests = new Map<string, Promise<any>>();
-const CLIENT_READ_CACHE_TTL = 10000; // 10s TTL, bypassed on forceRefresh and cleared on every write
+const CLIENT_READ_CACHE_TTL = 60000; // 60s TTL, bypassed on forceRefresh and cleared on every write
+const SLOW_META_CLIENT_CACHE_TTL = 300000; // 5m TTL for zone mappings & settings
+const MATERIAL_CLIENT_CACHE_TTL = 300000; // 5m TTL for 10k+ Material dataset (cleared immediately on write/forceRefresh)
+const SERVER_CONFIG_CACHE_TTL = 300000; // 5m TTL for /api/config
 let cachedServerConfig: { data: any; timestamp: number } | null = null;
+
+function getClientCacheTtl(method: string): number {
+  if (method === 'api_getMaterialData') {
+    return MATERIAL_CLIENT_CACHE_TTL;
+  }
+  if (
+    method === 'api_getZoneMappings' ||
+    method === 'api_getUserSettings' ||
+    method === 'api_getGlobalSettings'
+  ) {
+    return SLOW_META_CLIENT_CACHE_TTL;
+  }
+  return CLIENT_READ_CACHE_TTL;
+}
+
+function compactSettingsCache(s: any): any {
+  if (!s || typeof s !== 'object') return s;
+  const copy = { ...s };
+  delete copy.ITEM;
+  delete copy['ITEM NAME'];
+  delete copy.ITEM_NAME;
+  delete copy['SUPPLIER NAME'];
+  delete copy.SUPPLIER_NAME;
+  return copy;
+}
 
 const CACHEABLE_METHODS = new Set([
   'api_ping',
@@ -1101,7 +1148,8 @@ async function sendWriteRequestToBackend(
   customDriveUrl?: string | null
 ): Promise<{ synced: boolean; rejected?: boolean; data?: any; error?: string }> {
   const isUpload = action === 'api_uploadSOPFile' || action === 'api_uploadComplaintImage';
-  const resolvedCustomUrl = customUrl || (typeof localStorage !== 'undefined' ? localStorage.getItem('VITE_GAS_URL') : null);
+  const rawLocalGasUrl = customUrl || (typeof localStorage !== 'undefined' ? localStorage.getItem('VITE_GAS_URL') : null);
+  const resolvedCustomUrl = (rawLocalGasUrl && !rawLocalGasUrl.includes("AKfycbwD3") && !rawLocalGasUrl.includes("AKfycbwK") && !rawLocalGasUrl.includes("AKfycbzyJE21jeRLP") && !rawLocalGasUrl.includes("AKfycbwovJafP")) ? rawLocalGasUrl : null;
   const resolvedCustomDriveUrl = customDriveUrl || (typeof localStorage !== 'undefined' ? localStorage.getItem('VITE_GAS_DRIVE_URL') : null);
   const targetGasUrl = isUpload ? (resolvedCustomDriveUrl || DEFAULT_DRIVE_URL) : (resolvedCustomUrl || DEFAULT_SHEETS_URL);
 
@@ -1265,7 +1313,7 @@ export const api = {
 
   async getServerConfig() {
     try {
-      if (cachedServerConfig && (Date.now() - cachedServerConfig.timestamp < 10000)) {
+      if (cachedServerConfig && (Date.now() - cachedServerConfig.timestamp < SERVER_CONFIG_CACHE_TTL)) {
         return cachedServerConfig.data;
       }
       // 1. Fetch server config state (which includes firestore config automatically on the backend)
@@ -2458,7 +2506,7 @@ export const api = {
 
       case 'api_saveMaterialReportBulk': {
         const data = args[0];
-        const { zone, billNo, supplierName, grn, materialType, materialCategory, checkingDate, receivedDate, remarks, inspector, timestamp, items } = data;
+        const { zone, billNo, supplierName, grn, materialType, materialCategory, itemType, checkingDate, receivedDate, remarks, inspector, timestamp, items } = data;
         if (!items || !Array.isArray(items)) return { success: true, count: 0 };
 
         const mappedItems = items.map(item => ({
@@ -2479,6 +2527,7 @@ export const api = {
           zone: zone || "",
           inspector: inspector || "",
           materialType: materialType || materialCategory || item.materialType || item.materialCategory || "Packing Material",
+          itemType: item.itemType || itemType || "",
           id: generateUuid()
         }));
 
@@ -2504,15 +2553,59 @@ export const api = {
       }
       return a;
     });
-    const cacheKey = isCacheable ? `${method}::${JSON.stringify(cacheArgs)}::${activeSheetId}` : '';
+    const buildClientCacheKey = () => {
+      if (!isCacheable) return '';
+      if (method === 'api_getInitialData') {
+        const a0 = cacheArgs[0];
+        const z = String((typeof a0 === 'string' ? a0 : a0?.zone) || 'ALL').trim().toUpperCase() || 'ALL';
+        const u = String((typeof a0 === 'object' && a0?.userCode) ? a0.userCode : '').trim().toUpperCase();
+        return `${method}::Z:${z}::U:${u}::${activeSheetId}`;
+      }
+      return `${method}::${JSON.stringify(cacheArgs)}::${activeSheetId}`;
+    };
+    const cacheKey = buildClientCacheKey();
 
     if (isCacheable && cacheKey) {
       if (isForceRefresh) {
         clientReadCache.delete(cacheKey);
       } else {
         const cached = clientReadCache.get(cacheKey);
-        if (cached && (Date.now() - cached.timestamp < CLIENT_READ_CACHE_TTL)) {
+        if (cached && (Date.now() - cached.timestamp < getClientCacheTtl(method))) {
           return cached.data;
+        }
+        // Fast RAM zone slice: if unfiltered ALL list is already fresh in clientReadCache, slice in <2ms without hitting network
+        const reqZone = String((typeof cacheArgs[0] === 'string' ? cacheArgs[0] : cacheArgs[0]?.zone) || 'ALL').trim().toUpperCase();
+        const reqItem = String((typeof cacheArgs[0] === 'object' ? cacheArgs[0]?.item : '') || 'ALL').trim().toUpperCase();
+        const ZONED_SLICE_METHODS = new Set([
+          'api_getMaterialData',
+          'api_getCuttingData',
+          'api_getInlineData',
+          'api_getEndlineData',
+          'api_getAQLData',
+          'api_getFinalAuditData',
+          'api_get8ROUNDSYSTEMData',
+          'api_getWorkorders'
+        ]);
+        if (ZONED_SLICE_METHODS.has(method) && (!reqItem || reqItem === 'ALL') && reqZone && reqZone !== 'ALL' && reqZone !== 'COMMON' && reqZone !== 'SYSTEM' && reqZone !== 'WORKORDER') {
+          const allCandidates = [
+            `${method}::[{"zone":"ALL","item":"ALL"}]::${activeSheetId}`,
+            `${method}::[{"zone":"ALL"}]::${activeSheetId}`,
+            `${method}::[]::${activeSheetId}`
+          ];
+          const ttl = getClientCacheTtl(method);
+          for (const allKey of allCandidates) {
+            const allCached = clientReadCache.get(allKey);
+            if (allCached && Array.isArray(allCached.data) && (Date.now() - allCached.timestamp < ttl)) {
+              const sliced = allCached.data.filter((r: any) => {
+                if (!r) return false;
+                const rz = String(r.zone || r.location || '').trim().toUpperCase();
+                const ru = String(r.unit || '').trim().toUpperCase();
+                return rz === reqZone || ru === reqZone || rz.includes(reqZone) || reqZone.includes(rz);
+              });
+              clientReadCache.set(cacheKey, { timestamp: allCached.timestamp, data: sliced });
+              return sliced;
+            }
+          }
         }
       }
       if (inFlightRequests.has(cacheKey)) {
@@ -2579,7 +2672,8 @@ export const api = {
         }
       }
 
-      const customUrl = localStorage.getItem('VITE_GAS_URL');
+      const rawStoredUrl = localStorage.getItem('VITE_GAS_URL');
+      const customUrl = (rawStoredUrl && !rawStoredUrl.includes("AKfycbwD3") && !rawStoredUrl.includes("AKfycbwK") && !rawStoredUrl.includes("AKfycbzyJE21jeRLP") && !rawStoredUrl.includes("AKfycbwovJafP")) ? rawStoredUrl : null;
       const envUrl = (import.meta as any).env?.VITE_GAS_URL;
       const customDriveUrl = localStorage.getItem('VITE_GAS_DRIVE_URL');
       const envDriveUrl = (import.meta as any).env?.VITE_GAS_DRIVE_URL;
@@ -2599,7 +2693,7 @@ export const api = {
       }
 
       if (customUrl && !candidateUrls.includes(customUrl)) candidateUrls.push(customUrl);
-      if (envUrl && !envUrl.includes("REPLACE_WITH") && !candidateUrls.includes(envUrl)) candidateUrls.push(envUrl);
+      if (envUrl && !envUrl.includes("REPLACE_WITH") && !envUrl.includes("AKfycbwD3") && !candidateUrls.includes(envUrl)) candidateUrls.push(envUrl);
       hardcodedUrls.forEach(url => {
         if (!candidateUrls.includes(url)) {
           candidateUrls.push(url);
@@ -2736,13 +2830,18 @@ export const api = {
       // Fast read operations with instant fallback
       let result: any = null;
       let lastProxyError: any = null;
-      const MAX_RETRIES = 1;
+      const MAX_RETRIES = method === 'api_getMaterialData' ? 0 : 1;
 
       try {
         for (let attempt = 0; attempt <= MAX_RETRIES; attempt++) {
           try {
             const controller = new AbortController();
-            const timeoutDuration = (method.includes('upload') || method.includes('Upload')) ? 60000 : 25000;
+            const timeoutDuration =
+              method === 'api_getMaterialData'
+                ? 215000
+                : (method.includes('upload') || method.includes('Upload') || method === 'api_getAdminLogs' || method === 'api_getInitialData')
+                ? 60000
+                : 45000;
             const timeoutId = setTimeout(() => controller.abort(), timeoutDuration);
 
             const proxyHeaders: any = { 'Content-Type': 'application/json' };
@@ -2840,13 +2939,15 @@ export const api = {
             try {
               const mergeCache = (key: string, list: any[]) => {
                 try {
-                  const existing = JSON.parse(localStorage.getItem(key) || '[]');
-                  if (!Array.isArray(existing) || existing.length === 0) {
-                    localStorage.setItem(key, JSON.stringify(list));
+                  const baseList = key === 'bqos_cache_material'
+                    ? (INITIAL_DB?.material_reports || [])
+                    : JSON.parse(localStorage.getItem(key) || '[]');
+                  if (!Array.isArray(baseList) || baseList.length === 0) {
+                    safeWriteArrayCache(key, list);
                     return;
                   }
                   const map = new Map<string, any>();
-                  existing.forEach((item: any) => {
+                  baseList.forEach((item: any) => {
                     const id = String(item.id || item.workorderNumber || item.wo || item.grn || JSON.stringify(item));
                     map.set(id, item);
                   });
@@ -2854,9 +2955,9 @@ export const api = {
                     const id = String(item.id || item.workorderNumber || item.wo || item.grn || JSON.stringify(item));
                     map.set(id, { ...(map.get(id) || {}), ...item });
                   });
-                  localStorage.setItem(key, JSON.stringify(Array.from(map.values())));
+                  safeWriteArrayCache(key, Array.from(map.values()));
                 } catch (e) {
-                  localStorage.setItem(key, JSON.stringify(list));
+                  safeWriteArrayCache(key, list);
                 }
               };
 
@@ -2869,7 +2970,7 @@ export const api = {
                 if (hasZoneArg) {
                   if (list.length > 0) mergeCache(key, list);
                 } else {
-                  localStorage.setItem(key, JSON.stringify(list));
+                  safeWriteArrayCache(key, list);
                 }
               };
 
@@ -2883,11 +2984,23 @@ export const api = {
               else if (method === 'api_getREPORTS_SOPData') saveToCache('bqos_cache_sop', result);
               else if (method === 'api_getCustomerComplaints') saveToCache('bqos_cache_complaints', result);
             } catch (e) {}
-          } else if (method === 'api_getInitialData' && result && Array.isArray(result.workorders)) {
+          } else if (method === 'api_getInitialData' && result) {
             try {
               const hasZoneArg = sanitizedArgs.some((a: any) => a && typeof a === 'object' && a.zone && a.zone !== 'ALL' && a.zone !== 'WORKORDER' && a.zone !== 'COMMON' && a.zone !== 'SYSTEM');
               if (!hasZoneArg) {
-                localStorage.setItem('bqos_cache_wo', JSON.stringify(result.workorders));
+                const nowInitTs = Date.now();
+                if (Array.isArray(result.workorders)) {
+                  localStorage.setItem('bqos_cache_wo', JSON.stringify(result.workorders));
+                  clientReadCache.set(`api_getWorkorders::[{"zone":"ALL"}]::${activeSheetId}`, { timestamp: nowInitTs, data: result.workorders });
+                  clientReadCache.set(`api_getWorkorders::[]::${activeSheetId}`, { timestamp: nowInitTs, data: result.workorders });
+                }
+                if (Array.isArray(result.users) && result.users.length > 0) {
+                  clientReadCache.set(`api_getUsers::[]::${activeSheetId}`, { timestamp: nowInitTs, data: result.users });
+                  clientReadCache.set(`api_getUsers::[{"zone":"ALL"}]::${activeSheetId}`, { timestamp: nowInitTs, data: result.users });
+                }
+              }
+              if (result.settings && typeof result.settings === 'object') {
+                localStorage.setItem('bqos_cache_settings', JSON.stringify(compactSettingsCache(result.settings)));
               }
             } catch (e) {}
           }

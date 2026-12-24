@@ -514,7 +514,7 @@ function ensureZonedSheetsForZone(zoneName) {
     'REPORTS_SOP',
     'CUSTOMER_COMPLAINTS'
   ];
-  const materialHeaders = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemName', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
+  const materialHeaders = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemType', 'itemName', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
   const ccHeaders = ['id', 'dateTime', 'customerName', 'style', 'size', 'complaintDetails', 'pcsCount', 'immediateAction', 'rootCause', 'correctiveAction', 'pendingAction', 'effectiveAfterThreeMonths', 'closedOn', 'images', 'status', 'createdBy', 'zone', 'timestamp'];
 
   zonedModules.forEach(function(mod) {
@@ -542,6 +542,7 @@ function areSynonyms(h1, h2) {
     ['passedquantity', 'passquantity', 'passqty', 'passedqty', 'pass', 'passed', 'approvedqty', 'okqty', 'okquantity'],
     ['rejectedquantity', 'rejectquantity', 'failquantity', 'failqty', 'failedpieces', 'rejected', 'reject', 'failedqty'],
     ['materialtype', 'material_type', 'materialcategory', 'material_category', 'type', 'mat_type'],
+    ['itemtype', 'item_type', 'itemcategory', 'item_category'],
     ['receiveddate', 'received_date', 'datereceived'],
     ['checkingdate', 'checkeddate', 'checkdate', 'checking_date', 'checked_date'],
     ['itemremarks', 'itemremark', 'item_remarks', 'item_remark'],
@@ -589,6 +590,10 @@ function resolveSynonymValue(header, record) {
     {
       canonical: 'materialtype',
       synonyms: ['materialtype', 'material_type', 'materialcategory', 'material_category', 'type', 'mat_type']
+    },
+    {
+      canonical: 'itemtype',
+      synonyms: ['itemtype', 'item_type', 'itemcategory', 'item_category']
     },
     {
       canonical: 'receiveddate',
@@ -683,7 +688,7 @@ function saveDataToSheet(sheetName, data, adminActivity = false, admin = 'SYSTEM
 
     if (headers.length === 0) {
       if (normSheet.indexOf('MATERIAL') !== -1 || normResolved.indexOf('MATERIAL') !== -1) {
-        headers = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemName', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
+        headers = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemType', 'itemName', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
       } else if (isUserSheet) {
         headers = ['userCode', 'username', 'password', 'role', 'location', 'zone', 'restrictions', 'canDownload', 'userSettings'];
       } else {
@@ -863,6 +868,9 @@ function getDataFromSheet(sheetName) {
         if (normKey === 'materialtype' || normKey === 'materialcategory' || normKey === 'material_type' || normKey === 'material_category' || normKey === 'type') {
           obj['materialType'] = cellVal;
           obj['materialCategory'] = cellVal;
+        }
+        if (normKey === 'itemtype' || normKey === 'itemcategory') {
+          obj['itemType'] = cellVal;
         }
         if (normKey === 'item') obj['item'] = cellVal;
         if (normKey === 'color' || normKey === 'colour') obj['color'] = cellVal;
@@ -2293,7 +2301,7 @@ function api_bulkSave(sheetName, records) {
 
 // Data Entry Saving
 function api_saveMaterialReportBulk(data) {
-  const { zone, billNo, supplierName, grn, materialType, materialCategory, checkingDate, receivedDate, remarks, inspector, timestamp, items } = data;
+  const { zone, billNo, supplierName, grn, materialType, materialCategory, itemType, checkingDate, receivedDate, remarks, inspector, timestamp, items } = data;
   let successCount = 0;
   let errors = [];
   
@@ -2307,6 +2315,7 @@ function api_saveMaterialReportBulk(data) {
         billNo: billNo || "",
         supplierName: supplierName || "",
         materialType: materialType || materialCategory || item.materialType || item.materialCategory || "Packing Material",
+        itemType: item.itemType || itemType || "",
         itemName: item.itemName || "",
         receivedQuantity: item.receivedQuantity || 0,
         checkedQuantity: item.checkedQuantity || 0,

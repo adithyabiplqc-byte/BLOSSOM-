@@ -1,18 +1,29 @@
-import React, { useState, useEffect, useCallback } from 'react';
+import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
 import { motion } from 'motion/react';
 import { api } from './services/api';
 import Icon from './components/Icon';
 import ErrorBoundary from './components/ErrorBoundary';
 import Login from './components/Login';
-import AdminDashboard from './components/AdminDashboard';
-import WorkorderDashboard from './components/WorkorderDashboard';
 import UserDashboard from './components/UserDashboard';
-import SubmoduleContainer from './components/SubmoduleContainer';
-
-import ConnectionGuide from './components/ConnectionGuide';
 import { ZONES } from './constants';
 import { INITIAL_DB } from './data/initialDb';
 import { isModuleRestricted, normalizeRestrictions, normalizeCanDownload } from './utils/restrictions';
+
+const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
+const WorkorderDashboard = lazy(() => import('./components/WorkorderDashboard'));
+const SubmoduleContainer = lazy(() => import('./components/SubmoduleContainer'));
+const ConnectionGuide = lazy(() => import('./components/ConnectionGuide'));
+
+const compactSettingsForCache = (s: any) => {
+  if (!s || typeof s !== 'object') return s;
+  const copy = { ...s };
+  delete copy.ITEM;
+  delete copy['ITEM NAME'];
+  delete copy.ITEM_NAME;
+  delete copy['SUPPLIER NAME'];
+  delete copy.SUPPLIER_NAME;
+  return copy;
+};
 
 const getSavedSession = () => {
   try {
@@ -182,7 +193,7 @@ const App: React.FC = () => {
   const triggerSuccess = (message: string) => {
     setSuccessMessage(message);
     api.clearCache();
-    fetchData(undefined, true);
+    fetchData(undefined, true, true);
     setTimeout(() => setSuccessMessage(null), 2500);
   };
 
@@ -201,7 +212,7 @@ const App: React.FC = () => {
     return () => clearInterval(interval);
   }, [checkConnectivity]);
 
-  const fetchData = useCallback(async (customZone?: string, silent: boolean = false) => {
+  const fetchData = useCallback(async (customZone?: string, silent: boolean = false, forceRefresh: boolean = false) => {
     if (!user || user.role === 'LOGIN') return null;
     
     if (!silent) {
@@ -212,10 +223,7 @@ const App: React.FC = () => {
       const data = await api.run('api_getInitialData', { 
         zone: zoneToFetch, 
         userCode: user?.userCode,
-        username: user?.username,
-        role: user?.role,
-        location: user?.location,
-        ...(silent ? { forceRefresh: true } : {})
+        ...(forceRefresh ? { forceRefresh: true } : {})
       }) as any;
       if (data) {
         const freshUsers = dedupeUsersList(Array.isArray(data.users) ? data.users : []);
@@ -273,9 +281,6 @@ const App: React.FC = () => {
         api.run('api_getInitialData', { 
           zone: activeZone, 
           userCode: user?.userCode,
-          username: user?.username,
-          role: user?.role,
-          location: user?.location,
           forceRefresh: true 
         }),
         api.run('api_getZoneMappings')
@@ -294,7 +299,7 @@ const App: React.FC = () => {
         }
         if (initData.settings) {
           setSettings(initData.settings);
-          try { localStorage.setItem('bqos_cache_settings', JSON.stringify(initData.settings)); } catch(e){}
+          try { localStorage.setItem('bqos_cache_settings', JSON.stringify(compactSettingsForCache(initData.settings))); } catch(e){}
         }
       }
 
@@ -317,15 +322,20 @@ const App: React.FC = () => {
     if (!user || user.role === 'LOGIN') return;
     
     const pollInterval = setInterval(() => {
-      fetchData(undefined, true);
+      fetchData(undefined, true, false);
     }, 30000);
     
     return () => clearInterval(pollInterval);
   }, [fetchData, user?.userCode]);
 
+  const didMountZoneSyncRef = useRef(false);
   useEffect(() => {
+    if (!didMountZoneSyncRef.current) {
+      didMountZoneSyncRef.current = true;
+      return;
+    }
     if (user?.role === 'ADMIN' || user?.zone === 'COMMON' || !user?.zone || user?.zone === 'ALL' || user?.zone === 'SYSTEM') {
-      fetchData(globalZone, true);
+      fetchData(globalZone, true, false);
     }
   }, [globalZone, user?.role, user?.zone]);
 
@@ -436,14 +446,14 @@ const App: React.FC = () => {
         // Set global settings or user settings if returned by initial data!
         if (initialData?.settings) {
           setSettings(initialData.settings);
-          try { localStorage.setItem('bqos_cache_settings', JSON.stringify(initialData.settings)); } catch(e){}
+          try { localStorage.setItem('bqos_cache_settings', JSON.stringify(compactSettingsForCache(initialData.settings))); } catch(e){}
         } else {
           // Fallback settings query
           try {
             const s = await api.run('api_getUserSettings', sessionUserCode || 'GLOBAL');
             if (s) {
               setSettings(s);
-              try { localStorage.setItem('bqos_cache_settings', JSON.stringify(s)); } catch(e){}
+              try { localStorage.setItem('bqos_cache_settings', JSON.stringify(compactSettingsForCache(s))); } catch(e){}
             }
           } catch (e) {}
         }
@@ -520,13 +530,8 @@ const App: React.FC = () => {
     
     // Background fetch fresh data silently without flashing loading screen
     try {
-      const [initData, s] = await Promise.allSettled([
-        api.run('api_getInitialData', { zone: activeZone, userCode: u.userCode }),
-        api.run('api_getUserSettings', u.userCode)
-      ]);
-      
-      if (initData.status === 'fulfilled' && initData.value) {
-        const data = initData.value as any;
+      const data = await api.run('api_getInitialData', { zone: activeZone, userCode: u.userCode }) as any;
+      if (data) {
         if (data?.users) {
           setUsers(data.users);
           try { localStorage.setItem('bqos_cache_users', JSON.stringify(data.users)); } catch(e){}
@@ -537,12 +542,14 @@ const App: React.FC = () => {
         }
         if (data?.settings) {
           setSettings(data.settings);
-          try { localStorage.setItem('bqos_cache_settings', JSON.stringify(data.settings)); } catch(e){}
+          try { localStorage.setItem('bqos_cache_settings', JSON.stringify(compactSettingsForCache(data.settings))); } catch(e){}
+        } else if (u.userCode) {
+          const s = await api.run('api_getUserSettings', u.userCode);
+          if (s) {
+            setSettings(s);
+            try { localStorage.setItem('bqos_cache_settings', JSON.stringify(compactSettingsForCache(s))); } catch(e){}
+          }
         }
-      }
-      if (s.status === 'fulfilled' && s.value) {
-        setSettings(s.value);
-        try { localStorage.setItem('bqos_cache_settings', JSON.stringify(s.value)); } catch(e){}
       }
     } catch (e) {
       console.warn("Login Data Notice:", e);
@@ -658,11 +665,13 @@ const App: React.FC = () => {
             {connectionError && (
               <div className="fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
                 <div className="max-w-2xl w-full">
-                  <ConnectionGuide 
-                    error={connectionError === "CONFIGURATION_MODE" ? "User Configuration Mode" : connectionError} 
-                    onClose={() => setConnectionError(null)} 
-                    isPermanentlyConnected={isPermanentlyConnected}
-                  />
+                  <Suspense fallback={<div className="p-8 text-center text-white text-xs font-bold uppercase tracking-widest">Loading Setup...</div>}>
+                    <ConnectionGuide 
+                      error={connectionError === "CONFIGURATION_MODE" ? "User Configuration Mode" : connectionError} 
+                      onClose={() => setConnectionError(null)} 
+                      isPermanentlyConnected={isPermanentlyConnected}
+                    />
+                  </Suspense>
                 </div>
               </div>
             )}
@@ -793,11 +802,13 @@ const App: React.FC = () => {
             {connectionError === 'CONFIGURATION_MODE' && (
               <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
                 <div className="max-w-2xl w-full my-8">
-                  <ConnectionGuide 
-                    error="User Configuration Mode" 
-                    onClose={() => setConnectionError(null)} 
-                    isPermanentlyConnected={isPermanentlyConnected}
-                  />
+                  <Suspense fallback={<div className="p-8 text-center text-white text-xs font-bold uppercase tracking-widest">Loading Setup...</div>}>
+                    <ConnectionGuide 
+                      error="User Configuration Mode" 
+                      onClose={() => setConnectionError(null)} 
+                      isPermanentlyConnected={isPermanentlyConnected}
+                    />
+                  </Suspense>
                 </div>
               </div>
             )}
@@ -823,70 +834,76 @@ const App: React.FC = () => {
                 </div>
               )}
 
-              {view === 'admin' && (
-                <div className="space-y-6">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 className="text-3xl font-black text-slate-800 dark:text-slate-100 tracking-tight uppercase">Admin <span className="text-indigo-600 dark:text-indigo-400">Control</span></h2>
-                      <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mt-1 italic">Active Sheet: {globalZone}</p>
-                    </div>
-                  </div>
-                  <AdminDashboard 
-                    workorders={workorders} 
-                    users={users} 
-                    setUsers={setUsers} 
-                    currentUser={user} 
-                    refreshData={fetchData} 
-                    triggerSuccess={triggerSuccess} 
-                    globalZone={globalZone} 
-                    settings={settings}
-                  />
+              <Suspense fallback={
+                <div className="flex items-center justify-center py-20">
+                  <div className="w-8 h-8 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
                 </div>
-              )}
-              {view === 'workorder' && (
-                <div className="space-y-6">
-                  <div className="flex items-center justify-between">
-                    <div>
-                      <h2 className="text-3xl font-black text-slate-800 dark:text-slate-100 tracking-tight uppercase">Workorder <span className="text-indigo-600 dark:text-indigo-400">Center</span></h2>
-                      <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mt-1 italic">Active Sheet: {globalZone}</p>
+              }>
+                {view === 'admin' && (
+                  <div className="space-y-6">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h2 className="text-3xl font-black text-slate-800 dark:text-slate-100 tracking-tight uppercase">Admin <span className="text-indigo-600 dark:text-indigo-400">Control</span></h2>
+                        <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mt-1 italic">Active Sheet: {globalZone}</p>
+                      </div>
                     </div>
+                    <AdminDashboard 
+                      workorders={workorders} 
+                      users={users} 
+                      setUsers={setUsers} 
+                      currentUser={user} 
+                      refreshData={fetchData} 
+                      triggerSuccess={triggerSuccess} 
+                      globalZone={globalZone} 
+                      settings={settings}
+                    />
                   </div>
-                  <WorkorderDashboard 
-                    workorders={workorders} 
-                    setWorkorders={setWorkorders} 
-                    user={user} 
-                    settings={settings}
-                    refreshData={fetchData} 
-                    triggerSuccess={triggerSuccess} 
-                    globalZone={globalZone} 
-                  />
-                </div>
-              )}
-              {view === 'user' && (
-                <div className="space-y-6">
-                  <UserDashboard 
+                )}
+                {view === 'workorder' && (
+                  <div className="space-y-6">
+                    <div className="flex items-center justify-between">
+                      <div>
+                        <h2 className="text-3xl font-black text-slate-800 dark:text-slate-100 tracking-tight uppercase">Workorder <span className="text-indigo-600 dark:text-indigo-400">Center</span></h2>
+                        <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mt-1 italic">Active Sheet: {globalZone}</p>
+                      </div>
+                    </div>
+                    <WorkorderDashboard 
+                      workorders={workorders} 
+                      setWorkorders={setWorkorders} 
+                      user={user} 
+                      settings={settings}
+                      refreshData={fetchData} 
+                      triggerSuccess={triggerSuccess} 
+                      globalZone={globalZone} 
+                    />
+                  </div>
+                )}
+                {view === 'user' && (
+                  <div className="space-y-6">
+                    <UserDashboard 
+                      user={effectiveUser} 
+                      onSelectSubmodule={handleSelectSubmodule} 
+                      workorders={workorders}
+                      users={users}
+                    />
+                  </div>
+                )}
+                {view === 'submodule' && (
+                  <SubmoduleContainer 
+                    id={selectedSubmodule} 
                     user={effectiveUser} 
-                    onSelectSubmodule={handleSelectSubmodule} 
-                    workorders={workorders}
+                    settings={settings} 
+                    workorders={workorders} 
                     users={users}
+                    onBack={handleBackFromSubmodule} 
+                    triggerSuccess={triggerSuccess}
+                    globalZone={globalZone}
+                    setGlobalZone={setGlobalZone}
+                    onNavigate={handleSelectSubmodule}
+                    refreshData={fetchData}
                   />
-                </div>
-              )}
-              {view === 'submodule' && (
-                <SubmoduleContainer 
-                  id={selectedSubmodule} 
-                  user={effectiveUser} 
-                  settings={settings} 
-                  workorders={workorders} 
-                  users={users}
-                  onBack={handleBackFromSubmodule} 
-                  triggerSuccess={triggerSuccess}
-                  globalZone={globalZone}
-                  setGlobalZone={setGlobalZone}
-                  onNavigate={handleSelectSubmodule}
-                  refreshData={fetchData}
-                />
-              )}
+                )}
+              </Suspense>
             </main>
 
             <footer className="bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 py-4 px-4 text-center transition-colors duration-200">

@@ -1,19 +1,19 @@
-import React from 'react';
+import React, { Suspense, lazy } from 'react';
 import { SUBMODULES } from '../constants';
 import Icon from './Icon';
-import MaterialInspection from './MaterialInspection';
-import CuttingQuality from './CuttingQuality';
-import InlineQuality from './InlineQuality';
-import EndlineQuality from './EndlineQuality';
-import AQLInspection from './AQLInspection';
-import FinalAudit from './FinalAudit';
-import ReportsSOPs from './ReportsSOPs';
-import CustomerComplaintRegister from './CustomerComplaintRegister';
-import DataView from './DataView';
-import MISView from './MISView';
-import BlossomAIView from './BlossomAIView';
-import { api } from '../services/api';
 import { isModuleRestricted } from '../utils/restrictions';
+
+const MaterialInspection = lazy(() => import('./MaterialInspection'));
+const CuttingQuality = lazy(() => import('./CuttingQuality'));
+const InlineQuality = lazy(() => import('./InlineQuality'));
+const EndlineQuality = lazy(() => import('./EndlineQuality'));
+const AQLInspection = lazy(() => import('./AQLInspection'));
+const FinalAudit = lazy(() => import('./FinalAudit'));
+const ReportsSOPs = lazy(() => import('./ReportsSOPs'));
+const CustomerComplaintRegister = lazy(() => import('./CustomerComplaintRegister'));
+const DataView = lazy(() => import('./DataView'));
+const MISView = lazy(() => import('./MISView'));
+const BlossomAIView = lazy(() => import('./BlossomAIView'));
 
 interface SubmoduleContainerProps {
   id: string;
@@ -91,7 +91,14 @@ const SubmoduleContainer: React.FC<SubmoduleContainerProps> = ({ id, user, setti
           <span className="bg-indigo-600 text-white px-2 py-0.5 rounded text-xs">{id}</span>
           {SUBMODULES.find(s => s.id === id)?.name}
         </h2>
-        {renderSubmodule()}
+        <Suspense fallback={
+          <div className="flex flex-col items-center justify-center py-16 gap-3">
+            <div className="w-8 h-8 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
+            <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Loading Module {id}...</span>
+          </div>
+        }>
+          {renderSubmodule()}
+        </Suspense>
       </div>
     </div>
   );
