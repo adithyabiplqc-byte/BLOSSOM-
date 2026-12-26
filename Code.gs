@@ -783,128 +783,129 @@ function getDataFromSheet(sheetName) {
     
     const range = sheet.getDataRange();
     const values = range.getValues();
-    const formulas = range.getFormulas();
+    if (!values || values.length < 2) return [];
+    const upperSheetName = String(sheetName || '').toUpperCase();
+    const needsRichLinks = (
+      upperSheetName.indexOf('COMPLAINT') !== -1 ||
+      upperSheetName.indexOf('SOP') !== -1 ||
+      upperSheetName.indexOf('PHOTO') !== -1 ||
+      upperSheetName.indexOf('IMAGE') !== -1 ||
+      upperSheetName.indexOf('MIS') !== -1
+    );
+    const formulas = needsRichLinks ? range.getFormulas() : null;
     let richTextValues = null;
-    try {
-      if (typeof range.getRichTextValues === 'function') {
-        richTextValues = range.getRichTextValues();
-      }
-    } catch (rtErr) {}
+    if (needsRichLinks) {
+      try {
+        if (typeof range.getRichTextValues === 'function') {
+          richTextValues = range.getRichTextValues();
+        }
+      } catch (rtErr) {}
+    }
     
     const headers = values[0];
+    const headerCount = headers.length;
+    const normHeaders = new Array(headerCount);
+    let hasLocationCol = false;
+    let hasZoneCol = false;
+    for (let hIdx = 0; hIdx < headerCount; hIdx++) {
+      var nk = String(headers[hIdx] || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
+      normHeaders[hIdx] = nk;
+      if (nk === 'location') hasLocationCol = true;
+      if (nk === 'zone' || nk === 'zones' || nk === 'zonename' || nk === 'zonenames') hasZoneCol = true;
+    }
+
     const data = [];
     
     for (let i = 1; i < values.length; i++) {
+      const row = values[i];
       const obj = {};
-      for (let j = 0; j < headers.length; j++) {
+      let isRowEmpty = true;
+      for (let j = 0; j < headerCount; j++) {
         var header = headers[j];
-        var val = values[i][j];
-        var formula = formulas && formulas[i] ? formulas[i][j] : "";
+        var val = row[j];
+        if (isRowEmpty && val !== undefined && val !== null && val !== "" && String(val).trim() !== "") {
+          isRowEmpty = false;
+        }
         var cellVal = val;
         
-        // Preserve HYPERLINK formulas and embedded URLs so image previews never break
-        if (formula && typeof formula === 'string' && formula.toUpperCase().indexOf('HYPERLINK') !== -1) {
-          cellVal = formula;
-        } else if (richTextValues && richTextValues[i] && richTextValues[i][j]) {
-          try {
-            var rt = richTextValues[i][j];
-            var linkUrl = rt.getLinkUrl ? rt.getLinkUrl() : null;
-            if (linkUrl) {
-              cellVal = '=HYPERLINK("' + linkUrl + '", "' + (val || 'Photo') + '")';
-            }
-          } catch(e) {}
+        if (needsRichLinks) {
+          var formula = formulas && formulas[i] ? formulas[i][j] : "";
+          // Preserve HYPERLINK formulas and embedded URLs so image previews never break
+          if (formula && typeof formula === 'string' && formula.toUpperCase().indexOf('HYPERLINK') !== -1) {
+            cellVal = formula;
+          } else if (richTextValues && richTextValues[i] && richTextValues[i][j]) {
+            try {
+              var rt = richTextValues[i][j];
+              var linkUrl = rt.getLinkUrl ? rt.getLinkUrl() : null;
+              if (linkUrl) {
+                cellVal = '=HYPERLINK("' + linkUrl + '", "' + (val || 'Photo') + '")';
+              }
+            } catch(e) {}
+          }
         }
         
-        try {
-          if (typeof cellVal === 'string' && (cellVal.startsWith('{') || cellVal.startsWith('['))) {
-            cellVal = JSON.parse(cellVal);
+        if (typeof cellVal === 'string' && cellVal.length >= 2) {
+          var ch0 = cellVal.charCodeAt(0);
+          if (ch0 === 123 || ch0 === 91) { // '{' or '['
+            try {
+              cellVal = JSON.parse(cellVal);
+            } catch (e) {}
           }
-        } catch (e) {}
+        }
         
         obj[header] = cellVal;
         
-        // Map to canonical keys for safe usage across the application
-        var normKey = String(header || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '');
-        var hasLocationCol = headers.some(function(h) { return String(h || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '') === 'location'; });
-        var hasZoneCol = headers.some(function(h) { return String(h || '').trim().toLowerCase().replace(/[^a-z0-9]/g, '') === 'zone'; });
+        // Map to canonical keys using pre-computed normalized header name
+        var normKey = normHeaders[j];
 
         if (normKey === 'usercode') obj['userCode'] = cellVal;
-        if (normKey === 'username' || normKey === 'name') obj['username'] = cellVal;
-        if (normKey === 'password') obj['password'] = cellVal;
-        if (normKey === 'role') obj['role'] = cellVal;
-        
-        if (normKey === 'location') {
+        else if (normKey === 'username' || normKey === 'name') obj['username'] = cellVal;
+        else if (normKey === 'password') obj['password'] = cellVal;
+        else if (normKey === 'role') obj['role'] = cellVal;
+        else if (normKey === 'location') {
           obj['location'] = cellVal;
-          if (!hasZoneCol) {
-            obj['zone'] = cellVal;
-          }
-        }
-        if (normKey === 'zone' || normKey === 'zones' || normKey === 'zonename' || normKey === 'zonenames') {
+          if (!hasZoneCol) obj['zone'] = cellVal;
+        } else if (normKey === 'zone' || normKey === 'zones' || normKey === 'zonename' || normKey === 'zonenames') {
           obj['zone'] = cellVal;
-          if (!hasLocationCol) {
-            obj['location'] = cellVal;
-          }
-        }
-        
-        if (normKey === 'restrictions') obj['restrictions'] = cellVal;
-        if (normKey === 'candownload') obj['canDownload'] = cellVal;
-        if (normKey === 'usersettings') obj['userSettings'] = cellVal;
-
-        if (normKey === 'workordernumber' || normKey === 'workorderno' || normKey === 'wo' || normKey === 'wonum' || normKey === 'wonumber' || normKey === 'workorder') obj['workorderNumber'] = cellVal;
-        if (normKey === 'orderqty' || normKey === 'qty' || normKey === 'quantity') {
+          if (!hasLocationCol) obj['location'] = cellVal;
+        } else if (normKey === 'restrictions') obj['restrictions'] = cellVal;
+        else if (normKey === 'candownload') obj['canDownload'] = cellVal;
+        else if (normKey === 'usersettings') obj['userSettings'] = cellVal;
+        else if (normKey === 'workordernumber' || normKey === 'workorderno' || normKey === 'wo' || normKey === 'wonum' || normKey === 'wonumber' || normKey === 'workorder') obj['workorderNumber'] = cellVal;
+        else if (normKey === 'orderqty' || normKey === 'qty' || normKey === 'quantity') {
           obj['orderQty'] = cellVal;
           obj['quantity'] = cellVal;
-        }
-        if (normKey === 'style' || normKey === 'stylename') {
+        } else if (normKey === 'style' || normKey === 'stylename') {
           obj['style'] = cellVal;
           obj['styleName'] = cellVal;
-        }
-        if (normKey === 'size' || normKey === 'sizes') {
-          obj['size'] = cellVal;
-        }
-        if (normKey === 'cup' || normKey === 'cupsize' || normKey === 'cups') {
-          obj['cup'] = cellVal;
-        }
-        if (normKey === 'materialtype' || normKey === 'materialcategory' || normKey === 'material_type' || normKey === 'material_category' || normKey === 'type') {
+        } else if (normKey === 'size' || normKey === 'sizes') obj['size'] = cellVal;
+        else if (normKey === 'cup' || normKey === 'cupsize' || normKey === 'cups') obj['cup'] = cellVal;
+        else if (normKey === 'materialtype' || normKey === 'materialcategory' || normKey === 'type') {
           obj['materialType'] = cellVal;
           obj['materialCategory'] = cellVal;
-        }
-        if (normKey === 'itemtype' || normKey === 'itemcategory') {
-          obj['itemType'] = cellVal;
-        }
-        if (normKey === 'item') obj['item'] = cellVal;
-        if (normKey === 'color' || normKey === 'colour') obj['color'] = cellVal;
-        if (normKey === 'unit') obj['unit'] = cellVal;
-        if (normKey === 'line') obj['line'] = cellVal;
-        if (normKey === 'shipdate') obj['shipDate'] = cellVal;
-        if (normKey === 'status') obj['status'] = cellVal;
-        
-        // Inline / Sewing defect mapping normalizations
-        if (normKey === 'worker' || normKey === 'workername' || normKey === 'operator' || normKey === 'operatorname') {
-          obj['worker'] = cellVal;
-        }
-        if (normKey === 'machine' || normKey === 'machineno' || normKey === 'machinenumber') {
-          obj['machine'] = cellVal;
-        }
-        if (normKey === 'round' || normKey === 'roundlabel' || normKey === 'rounds' || normKey === 'hourlyround') {
-          obj['round'] = cellVal;
-        }
-        if (normKey === 'roundindex' || normKey === 'roundidx') {
-          obj['roundIndex'] = parseInt(cellVal, 10) || 0;
-        }
-        if (normKey === 'checkingdate' || normKey === 'checkingdate' || normKey === 'date' || normKey === 'checkingdatetime') {
+        } else if (normKey === 'itemtype' || normKey === 'itemcategory') obj['itemType'] = cellVal;
+        else if (normKey === 'item') obj['item'] = cellVal;
+        else if (normKey === 'color' || normKey === 'colour') obj['color'] = cellVal;
+        else if (normKey === 'unit') obj['unit'] = cellVal;
+        else if (normKey === 'line') obj['line'] = cellVal;
+        else if (normKey === 'shipdate') obj['shipDate'] = cellVal;
+        else if (normKey === 'status') obj['status'] = cellVal;
+        else if (normKey === 'worker' || normKey === 'workername' || normKey === 'operator' || normKey === 'operatorname') obj['worker'] = cellVal;
+        else if (normKey === 'machine' || normKey === 'machineno' || normKey === 'machinenumber') obj['machine'] = cellVal;
+        else if (normKey === 'round' || normKey === 'roundlabel' || normKey === 'rounds' || normKey === 'hourlyround') obj['round'] = cellVal;
+        else if (normKey === 'roundindex' || normKey === 'roundidx') obj['roundIndex'] = parseInt(cellVal, 10) || 0;
+        else if (normKey === 'checkingdate' || normKey === 'date' || normKey === 'checkingdatetime') {
           obj['checkingDate'] = cellVal;
           obj['date'] = cellVal;
-        }
-        if (normKey === 'checkedqty' || normKey === 'pcschecked' || normKey === 'pieceschecked') {
-          obj['checkedQty'] = parseInt(cellVal, 10) || 0;
-          obj['pcsChecked'] = parseInt(cellVal, 10) || 0;
-        }
-        if (normKey === 'complaintpcs' || normKey === 'failqty' || normKey === 'failedpieces') {
-          obj['complaintPcs'] = parseInt(cellVal, 10) || 0;
-          obj['failQty'] = parseInt(cellVal, 10) || 0;
-        }
-        if (
+        } else if (normKey === 'checkedqty' || normKey === 'pcschecked' || normKey === 'pieceschecked') {
+          var cq = parseInt(cellVal, 10) || 0;
+          obj['checkedQty'] = cq;
+          obj['pcsChecked'] = cq;
+        } else if (normKey === 'complaintpcs' || normKey === 'failqty' || normKey === 'failedpieces') {
+          var fp = parseInt(cellVal, 10) || 0;
+          obj['complaintPcs'] = fp;
+          obj['failQty'] = fp;
+        } else if (
           normKey === 'images' ||
           normKey === 'image' ||
           normKey === 'attachedimages' ||
@@ -916,14 +917,6 @@ function getDataFromSheet(sheetName) {
           normKey === 'complaintphotos'
         ) {
           obj['images'] = cellVal;
-        }
-      }
-      let isRowEmpty = true;
-      for (let j = 0; j < headers.length; j++) {
-        const valCheck = values[i][j];
-        if (valCheck !== undefined && valCheck !== null && String(valCheck).trim() !== "") {
-          isRowEmpty = false;
-          break;
         }
       }
       if (!isRowEmpty) {

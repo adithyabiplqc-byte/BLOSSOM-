@@ -191,6 +191,22 @@ function compactOutgoingPayload(action: string, data: any): any {
   return data;
 }
 
+const ZONED_ALL_NORMALIZED_ACTIONS = new Set([
+  'api_getWorkorders',
+  'api_getUsers',
+  'api_getZoneMappings',
+  'api_getZoneMapping',
+  'api_getMaterialData',
+  'api_getCuttingData',
+  'api_getInlineData',
+  'api_getEndlineData',
+  'api_getAQLData',
+  'api_getFinalAuditData',
+  'api_get8ROUNDSYSTEMData',
+  'api_getCustomerComplaints',
+  'api_getREPORTS_SOPData'
+]);
+
 function buildNormalizedReadCacheKey(action: string, params: any[], spreadsheetId: string = ''): string {
   const sanitized = Array.isArray(params)
     ? params.map((p: any) => {
@@ -207,6 +223,21 @@ function buildNormalizedReadCacheKey(action: string, params: any[], spreadsheetI
     const zone = String((typeof p0 === 'string' ? p0 : p0?.zone) || 'ALL').trim().toUpperCase() || 'ALL';
     const userCode = String((typeof p0 === 'object' && p0?.userCode) ? p0.userCode : '').trim().toUpperCase();
     return `${action}_Z:${zone}_U:${userCode}_${spreadsheetId}`;
+  }
+
+  if (ZONED_ALL_NORMALIZED_ACTIONS.has(action)) {
+    const p0 = sanitized[0];
+    const rawZone = typeof p0 === 'string' ? p0 : (p0 && typeof p0 === 'object' ? (p0.zone || p0.location || '') : '');
+    const rawItem = (p0 && typeof p0 === 'object' && p0.item) ? String(p0.item).trim().toUpperCase() : '';
+    const normZone = String(rawZone || 'ALL').trim().toUpperCase() || 'ALL';
+    const isAllZone = !normZone || normZone === 'ALL' || normZone === 'COMMON' || normZone === 'SYSTEM' || normZone === 'WORKORDER' || normZone === 'SELECT...';
+    const isAllItem = !rawItem || rawItem === 'ALL';
+    if (sanitized.length <= 1 && isAllZone && isAllItem) {
+      return `${action}_ALL_${spreadsheetId}`;
+    }
+    if (sanitized.length === 1 && isAllItem && !isAllZone) {
+      return `${action}_Z:${normZone}_${spreadsheetId}`;
+    }
   }
 
   return `${action}_${JSON.stringify(sanitized)}_${spreadsheetId}`;
@@ -294,6 +325,133 @@ function resolveDefaultSpreadsheetId(): string {
   return process.env.VITE_SPREADSHEET_ID || "BOUND_TO_SCRIPT";
 }
 
+// Fast parallel per-zone Material sync: avoids single 75-240s combined GAS timeout
+// and updates each zone progressively in memory & cache without ever dropping other zones.
+let activeMaterialZoneSyncPromise: Promise<any[]> | null = null;
+
+function getZonesForMaterialSync(db: any): string[] {
+  const zones = new Set<string>(['KERALA', 'TIRUPUR', 'BANGALORE']);
+  if (Array.isArray(db?.zone)) {
+    db.zone.forEach((z: any) => {
+      const zName = String(z?.zone || '').trim().toUpperCase();
+      if (zName && zName !== 'ALL' && zName !== 'COMMON' && zName !== 'SYSTEM' && !zName.startsWith('ZMAP-')) {
+        zones.add(zName);
+      }
+    });
+  }
+  return Array.from(zones);
+}
+
+function mergeSingleZoneMaterialRows(existingAll: any[] = [], zoneName: string, remoteZoneRows: any[] = [], db?: any): any[] {
+  const cleanZone = (s: string) => String(s || '').trim().toUpperCase().replace(/^(ZONE|UNIT|MODULE|ZMAP)[-\s]*/i, '').replace(/[^A-Z0-9]/g, '');
+  const targetClean = cleanZone(zoneName);
+  const existingForZone = existingAll.filter((r: any) => cleanZone(r?.zone || r?.location || '') === targetClean);
+  const otherZones = existingAll.filter((r: any) => cleanZone(r?.zone || r?.location || '') !== targetClean);
+
+  const normalizedRemote = remoteZoneRows
+    .filter((r: any) => r && typeof r === 'object')
+    .map((r: any) => {
+      if (!r.zone && !r.location) {
+        return { ...r, zone: zoneName, location: zoneName };
+      }
+      return r;
+    });
+
+  // Never wipe a populated zone if remote returns empty or unexpectedly truncated (<50%)
+  if (normalizedRemote.length === 0 && existingForZone.length > 0) {
+    return existingAll;
+  }
+  const reconciledZone = (existingForZone.length > 100 && normalizedRemote.length < existingForZone.length * 0.5)
+    ? mergeServerRecords(existingForZone, normalizedRemote)
+    : reconcileRemoteWithLocal('material_reports', existingForZone, normalizedRemote, db);
+
+  return [...otherZones, ...reconciledZone];
+}
+
+async function fetchMaterialReportsByZoneParallel(
+  url: string,
+  spreadsheetId: string,
+  targetZonesOverride?: string[],
+  timeoutPerZoneMs: number = 120000
+): Promise<any[] | null> {
+  const isFullSync = !targetZonesOverride || targetZonesOverride.length === 0;
+  if (isFullSync && activeMaterialZoneSyncPromise) {
+    return activeMaterialZoneSyncPromise;
+  }
+
+  const run = (async () => {
+    const startDb = readLocalDb();
+    const zonesToFetch = (targetZonesOverride && targetZonesOverride.length > 0)
+      ? Array.from(new Set(targetZonesOverride.map(z => String(z || '').trim().toUpperCase()).filter(Boolean)))
+      : getZonesForMaterialSync(startDb);
+
+    let anyUpdated = false;
+    const fetchOneZone = async (zone: string) => {
+      const sheetName = `MATERIAL - ${zone}`;
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), timeoutPerZoneMs);
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ action: "api_getDataBySheet", params: [sheetName], spreadsheetId }),
+          redirect: 'follow',
+          signal: controller.signal as any
+        });
+        clearTimeout(timeoutId);
+        if (!res.ok) return false;
+        const text = await res.text();
+        if (!text || text.trim().startsWith("<") || text.includes("Page not found")) return false;
+        const parsed = JSON.parse(text);
+        if (!Array.isArray(parsed) || parsed.length === 0) return false;
+
+        const latestDb = readLocalDb();
+        latestDb.material_reports = mergeSingleZoneMaterialRows(latestDb.material_reports || [], zone, parsed, latestDb);
+        const nowTs = Date.now();
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getMaterialData', [], spreadsheetId), {
+          timestamp: nowTs,
+          data: latestDb.material_reports
+        });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getMaterialData', [{ zone }], spreadsheetId), {
+          timestamp: nowTs,
+          data: latestDb.material_reports.filter((r: any) =>
+            String(r?.zone || r?.location || '').trim().toUpperCase().includes(zone)
+          )
+        });
+        if (isFullSync) {
+          lastSyncByAction.set('api_getMaterialData', nowTs);
+        }
+        writeLocalDb(latestDb, false);
+        anyUpdated = true;
+        console.log(`[SYNC MATERIAL] ${sheetName}: synced ${parsed.length} live rows (total=${latestDb.material_reports.length})`);
+        return true;
+      } catch (err: any) {
+        clearTimeout(timeoutId);
+        console.warn(`[SYNC MATERIAL] ${sheetName} timeout/error:`, err?.message || err);
+        return false;
+      }
+    };
+
+    await Promise.allSettled(zonesToFetch.map(fetchOneZone));
+
+    const finalDb = readLocalDb();
+    if (anyUpdated) {
+      return finalDb.material_reports || [];
+    }
+    return null;
+  })();
+
+  if (isFullSync) {
+    activeMaterialZoneSyncPromise = run as Promise<any[]>;
+    run.finally(() => {
+      if (activeMaterialZoneSyncPromise === run) {
+        activeMaterialZoneSyncPromise = null;
+      }
+    });
+  }
+  return run;
+}
+
 // Background sync from Google Sheets into local mirror + warm API read cache (batched in parallel + isolated heavy wave)
 let activeSyncPromise: Promise<void> | null = null;
 async function syncGoogleSheetsData(quiet: boolean = false) {
@@ -341,6 +499,11 @@ async function syncGoogleSheetsData(quiet: boolean = false) {
         if (Array.isArray(initData.users) && initData.users.length > 0) {
           db.users = mergePendingServerUserWrites(initData.users);
           initData.users = db.users;
+          apiReadCache.set(buildNormalizedReadCacheKey('api_getUsers', [], spreadsheetId), {
+            timestamp: Date.now(),
+            data: db.users
+          });
+          lastSyncByAction.set('api_getUsers', Date.now());
         }
         if (Array.isArray(initData.workorders)) {
           db.workorders = reconcileRemoteWithLocal('workorders', db.workorders, initData.workorders, db);
@@ -365,10 +528,6 @@ async function syncGoogleSheetsData(quiet: boolean = false) {
       if (Array.isArray(zones)) {
         db.zone = zones;
         apiReadCache.set(buildNormalizedReadCacheKey('api_getZoneMappings', [], spreadsheetId), {
-          timestamp: Date.now(),
-          data: zones
-        });
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getZoneMappings', [{ zone: "ALL" }], spreadsheetId), {
           timestamp: Date.now(),
           data: zones
         });
@@ -461,23 +620,9 @@ async function syncGoogleSheetsData(quiet: boolean = false) {
         });
       }
 
-      // Wave 3: Heavy Material Inspection dataset (10,000+ rows across zoned sheets) runs ALONE with generous 240s timeout so GAS is never starved
-      const mat = await callSheet("api_getMaterialData", [], 240000);
-      if (Array.isArray(mat) && mat.length > 0) {
-        const latestDb = readLocalDb();
-        latestDb.material_reports = reconcileRemoteWithLocal('material_reports', latestDb.material_reports, mat, latestDb);
-        const nowMat = Date.now();
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getMaterialData', [{ zone: "ALL", item: "ALL" }], spreadsheetId), {
-          timestamp: nowMat,
-          data: latestDb.material_reports
-        });
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getMaterialData', [], spreadsheetId), {
-          timestamp: nowMat,
-          data: latestDb.material_reports
-        });
-        lastSyncByAction.set('api_getMaterialData', nowMat);
-        writeLocalDb(latestDb, false);
-      }
+      // Wave 3: Heavy Material Inspection dataset fetched IN PARALLEL per zone tab so
+      // Tirupur (~7s) & Kerala (~8s) update immediately and Bangalore (~57s) never causes a full timeout!
+      await fetchMaterialReportsByZoneParallel(url, spreadsheetId, undefined, 120000);
 
       if (!quiet) {
         const finalDb = readLocalDb();
@@ -3279,52 +3424,62 @@ async function startServer() {
       const initPayload = compactOutgoingPayload('api_getInitialData', executeLocalAction('api_getInitialData', [{ zone: "ALL" }]));
       spIds.forEach(sp => {
         apiReadCache.set(buildNormalizedReadCacheKey('api_getInitialData', [{ zone: "ALL" }], sp), { timestamp: bootTs, data: initPayload });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getUsers', [], sp), { timestamp: bootTs, data: bootDb.users });
       });
     }
     if (Array.isArray(bootDb.zone) && bootDb.zone.length > 0) {
       spIds.forEach(sp => {
         apiReadCache.set(buildNormalizedReadCacheKey('api_getZoneMappings', [], sp), { timestamp: bootTs, data: bootDb.zone });
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getZoneMappings', [{ zone: "ALL" }], sp), { timestamp: bootTs, data: bootDb.zone });
       });
     }
     if (Array.isArray(bootDb.workorders) && bootDb.workorders.length > 0) {
       spIds.forEach(sp => {
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getWorkorders', [{ zone: "ALL" }], sp), { timestamp: bootTs, data: bootDb.workorders });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getWorkorders', [], sp), { timestamp: bootTs, data: bootDb.workorders });
       });
     }
     if (Array.isArray(bootDb.cutting_reports) && bootDb.cutting_reports.length > 0) {
       spIds.forEach(sp => {
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getCuttingData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.cutting_reports });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getCuttingData', [], sp), { timestamp: bootTs, data: bootDb.cutting_reports });
       });
     }
     if (Array.isArray(bootDb.sewing_reports) && bootDb.sewing_reports.length > 0) {
       spIds.forEach(sp => {
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getInlineData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.sewing_reports });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getInlineData', [], sp), { timestamp: bootTs, data: bootDb.sewing_reports });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_get8ROUNDSYSTEMData', [], sp), { timestamp: bootTs, data: bootDb.sewing_reports });
       });
     }
-    if (Array.isArray(bootDb.endline_reports) && bootDb.endline_reports.length > 0) {
+    if (Array.isArray(bootDb.endline_reports)) {
       spIds.forEach(sp => {
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getEndlineData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.endline_reports });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getEndlineData', [], sp), { timestamp: bootTs, data: bootDb.endline_reports });
       });
     }
-    if (Array.isArray(bootDb.aql_reports) && bootDb.aql_reports.length > 0) {
+    if (Array.isArray(bootDb.aql_reports)) {
       spIds.forEach(sp => {
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getAQLData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.aql_reports });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getAQLData', [], sp), { timestamp: bootTs, data: bootDb.aql_reports });
       });
     }
-    if (Array.isArray(bootDb.final_reports) && bootDb.final_reports.length > 0) {
+    if (Array.isArray(bootDb.final_reports)) {
       spIds.forEach(sp => {
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getFinalAuditData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.final_reports });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getFinalAuditData', [], sp), { timestamp: bootTs, data: bootDb.final_reports });
       });
     }
     if (Array.isArray(bootDb.customer_complaints) && bootDb.customer_complaints.length > 0) {
       spIds.forEach(sp => {
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getCustomerComplaints', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.customer_complaints });
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getCustomerComplaints', [], sp), { timestamp: bootTs, data: bootDb.customer_complaints });
+      });
+    }
+    if (Array.isArray(bootDb.reports_sop)) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getREPORTS_SOPData', [], sp), { timestamp: bootTs, data: bootDb.reports_sop });
+      });
+    }
+    if (Array.isArray(bootDb.admin_logs)) {
+      spIds.forEach(sp => {
+        apiReadCache.set(buildNormalizedReadCacheKey('api_getAdminLogs', [], sp), { timestamp: bootTs, data: bootDb.admin_logs });
       });
     }
     if (Array.isArray(bootDb.material_reports) && bootDb.material_reports.length > 0) {
       spIds.forEach(sp => {
-        apiReadCache.set(buildNormalizedReadCacheKey('api_getMaterialData', [{ zone: "ALL", item: "ALL" }], sp), { timestamp: bootTs, data: bootDb.material_reports });
         apiReadCache.set(buildNormalizedReadCacheKey('api_getMaterialData', [], sp), { timestamp: bootTs, data: bootDb.material_reports });
       });
     }
@@ -4107,26 +4262,38 @@ async function startServer() {
 
       const fetchAndCacheLiveGasRead = (): Promise<any> => {
         const isMaterialRead = action === 'api_getMaterialData';
-        // Always fetch unfiltered Material dataset from GAS so all zones are hydrated & cached in one call,
-        // avoiding the 238s zone-filtered GAS query while still filtering accurately locally before returning.
+        // Route Material reads through fast parallel per-zone sheet sync (instead of one slow combined GAS call that times out).
+        // When a single zone is explicitly requested, fetch ONLY that zone tab for ~7-8s refresh speed.
         const effectiveCacheKey = isMaterialRead
           ? buildNormalizedReadCacheKey('api_getMaterialData', [], bodyPayload.spreadsheetId || '')
           : cacheKey;
 
+        if (isMaterialRead) {
+          const p0 = bodyPayload.params?.[0];
+          const reqZone = String((typeof p0 === 'string' ? p0 : p0?.zone) || 'ALL').trim().toUpperCase();
+          const isSpecificZone = reqZone && reqZone !== 'ALL' && reqZone !== 'COMMON' && reqZone !== 'SYSTEM' && reqZone !== 'WORKORDER' && reqZone !== 'SELECT...';
+          const healthyUrls = candidateUrls.filter(isUrlHealthy);
+          const primaryUrl = (healthyUrls.length > 0 ? healthyUrls : candidateUrls)[0] || USER_SHEET_URL;
+          const targetZones = isSpecificZone ? [reqZone] : undefined;
+
+          return fetchMaterialReportsByZoneParallel(primaryUrl, bodyPayload.spreadsheetId || resolveDefaultSpreadsheetId(), targetZones, 120000)
+            .then((resList) => {
+              if (Array.isArray(resList) && resList.length > 0) {
+                return compactOutgoingPayload(action, executeLocalAction(action, bodyPayload.params || []));
+              }
+              return null;
+            });
+        }
+
         if (effectiveCacheKey && !forceRemote && inFlightGasReads.has(effectiveCacheKey)) {
-          return inFlightGasReads.get(effectiveCacheKey)!.then((resData) => {
-            if (isMaterialRead && Array.isArray(resData)) {
-              return compactOutgoingPayload(action, executeLocalAction(action, bodyPayload.params || []));
-            }
-            return resData;
-          });
+          return inFlightGasReads.get(effectiveCacheKey)!;
         }
         const runFetch = (async () => {
           const healthyUrls = candidateUrls.filter(isUrlHealthy);
           const urlsToTry = healthyUrls.length > 0 ? healthyUrls : candidateUrls;
           let responseData: any = null;
           let success = false;
-          const upstreamPayload = isMaterialRead ? { ...bodyPayload, params: [] } : bodyPayload;
+          const upstreamPayload = bodyPayload;
 
           for (const targetUrl of urlsToTry) {
             try {
