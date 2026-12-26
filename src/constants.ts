@@ -20,6 +20,8 @@ export const MATERIAL_ITEM_TYPES: string[] = [
   "CUP",
   "THREAD",
   "ADJUSTER",
+  "STICKER & LABEL",
+  "PACKING MATERIAL",
   "OTHER ACCESSORIES"
 ];
 export const COLORS = [

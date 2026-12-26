@@ -5,12 +5,12 @@ import { extractCleanDocumentUrl, extractDriveFileId, getDirectViewUrl, getDirec
 import { INITIAL_DB } from '../data/initialDb';
 import { normalizeRestrictions, normalizeCanDownload } from '../utils/restrictions';
 
-export const MASTER_SHEETS_URL = "https://script.google.com/macros/s/AKfycbzbwSmIV36YrA1ONNA1T6Qrv5Mg9j9uZz1SFPy1ulfPzosmPdfxtC-CKd-Cbxp_Oq60UA/exec";
+export const MASTER_SHEETS_URL = "https://script.google.com/macros/s/AKfycbzHWMlDOvJ5mr_Urd76OXEt3Wbhz2klk3rXDINtPOoctWJGdiUgLm68abhsBOeYqafC9w/exec";
 export const MASTER_DRIVE_URL = "https://script.google.com/macros/s/AKfycbyKWMLBVEs8L_5K-j4COuyNUGxngjs0NlG2Um3RuXwZZmIM5-lAof3sEfONj581y-lJ/exec";
 
 // Master Authoritative Google Apps Script endpoints (filters out stale or empty test environment URLs)
 const rawEnvUrl = (import.meta as any).env?.VITE_GAS_URL;
-export const DEFAULT_SHEETS_URL = (rawEnvUrl && !rawEnvUrl.includes("AKfycbwK") && !rawEnvUrl.includes("AKfycbzyJE21jeRLP") && !rawEnvUrl.includes("AKfycbwovJafP") && !rawEnvUrl.includes("AKfycbwD3") && !rawEnvUrl.includes("REPLACE_WITH") && rawEnvUrl.startsWith("https://script.google.com/macros/s/"))
+export const DEFAULT_SHEETS_URL = (rawEnvUrl && !rawEnvUrl.includes("AKfycbwK") && !rawEnvUrl.includes("AKfycbzyJE21jeRLP") && !rawEnvUrl.includes("AKfycbwovJafP") && !rawEnvUrl.includes("AKfycbwD3") && !rawEnvUrl.includes("AKfycbzbw") && !rawEnvUrl.includes("REPLACE_WITH") && rawEnvUrl.startsWith("https://script.google.com/macros/s/"))
   ? rawEnvUrl
   : MASTER_SHEETS_URL;
 
@@ -1149,7 +1149,7 @@ async function sendWriteRequestToBackend(
 ): Promise<{ synced: boolean; rejected?: boolean; data?: any; error?: string }> {
   const isUpload = action === 'api_uploadSOPFile' || action === 'api_uploadComplaintImage';
   const rawLocalGasUrl = customUrl || (typeof localStorage !== 'undefined' ? localStorage.getItem('VITE_GAS_URL') : null);
-  const resolvedCustomUrl = (rawLocalGasUrl && !rawLocalGasUrl.includes("AKfycbwD3") && !rawLocalGasUrl.includes("AKfycbwK") && !rawLocalGasUrl.includes("AKfycbzyJE21jeRLP") && !rawLocalGasUrl.includes("AKfycbwovJafP")) ? rawLocalGasUrl : null;
+  const resolvedCustomUrl = (rawLocalGasUrl && !rawLocalGasUrl.includes("AKfycbwD3") && !rawLocalGasUrl.includes("AKfycbzbw") && !rawLocalGasUrl.includes("AKfycbwK") && !rawLocalGasUrl.includes("AKfycbzyJE21jeRLP") && !rawLocalGasUrl.includes("AKfycbwovJafP")) ? rawLocalGasUrl : null;
   const resolvedCustomDriveUrl = customDriveUrl || (typeof localStorage !== 'undefined' ? localStorage.getItem('VITE_GAS_DRIVE_URL') : null);
   const targetGasUrl = isUpload ? (resolvedCustomDriveUrl || DEFAULT_DRIVE_URL) : (resolvedCustomUrl || DEFAULT_SHEETS_URL);
 
@@ -2673,7 +2673,7 @@ export const api = {
       }
 
       const rawStoredUrl = localStorage.getItem('VITE_GAS_URL');
-      const customUrl = (rawStoredUrl && !rawStoredUrl.includes("AKfycbwD3") && !rawStoredUrl.includes("AKfycbwK") && !rawStoredUrl.includes("AKfycbzyJE21jeRLP") && !rawStoredUrl.includes("AKfycbwovJafP")) ? rawStoredUrl : null;
+      const customUrl = (rawStoredUrl && !rawStoredUrl.includes("AKfycbwD3") && !rawStoredUrl.includes("AKfycbzbw") && !rawStoredUrl.includes("AKfycbwK") && !rawStoredUrl.includes("AKfycbzyJE21jeRLP") && !rawStoredUrl.includes("AKfycbwovJafP")) ? rawStoredUrl : null;
       const envUrl = (import.meta as any).env?.VITE_GAS_URL;
       const customDriveUrl = localStorage.getItem('VITE_GAS_DRIVE_URL');
       const envDriveUrl = (import.meta as any).env?.VITE_GAS_DRIVE_URL;
@@ -2693,7 +2693,7 @@ export const api = {
       }
 
       if (customUrl && !candidateUrls.includes(customUrl)) candidateUrls.push(customUrl);
-      if (envUrl && !envUrl.includes("REPLACE_WITH") && !envUrl.includes("AKfycbwD3") && !candidateUrls.includes(envUrl)) candidateUrls.push(envUrl);
+      if (envUrl && !envUrl.includes("REPLACE_WITH") && !envUrl.includes("AKfycbwD3") && !envUrl.includes("AKfycbzbw") && !candidateUrls.includes(envUrl)) candidateUrls.push(envUrl);
       hardcodedUrls.forEach(url => {
         if (!candidateUrls.includes(url)) {
           candidateUrls.push(url);

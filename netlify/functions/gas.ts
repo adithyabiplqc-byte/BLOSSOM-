@@ -1,4 +1,4 @@
-const DEFAULT_SHEETS_URL = "https://script.google.com/macros/s/AKfycbzbwSmIV36YrA1ONNA1T6Qrv5Mg9j9uZz1SFPy1ulfPzosmPdfxtC-CKd-Cbxp_Oq60UA/exec";
+const DEFAULT_SHEETS_URL = "https://script.google.com/macros/s/AKfycbzHWMlDOvJ5mr_Urd76OXEt3Wbhz2klk3rXDINtPOoctWJGdiUgLm68abhsBOeYqafC9w/exec";
 
 export const handler = async (event: any) => {
   const headers = {
@@ -15,7 +15,7 @@ export const handler = async (event: any) => {
   try {
     const customHeaderUrl = event.headers['x-gas-url'] || event.headers['X-Gas-Url'];
     const envGas = process.env.VITE_GAS_URL || process.env.GAS_URL;
-    const targetUrl = customHeaderUrl || (envGas && !envGas.includes("AKfycbwK") && !envGas.includes("AKfycbwD3") && !envGas.includes("REPLACE_WITH") ? envGas : DEFAULT_SHEETS_URL);
+    const targetUrl = customHeaderUrl || (envGas && !envGas.includes("AKfycbwK") && !envGas.includes("AKfycbwD3") && !envGas.includes("AKfycbzbw") && !envGas.includes("REPLACE_WITH") ? envGas : DEFAULT_SHEETS_URL);
 
     let requestBody = event.body || '{}';
     if (event.isBase64Encoded) {
