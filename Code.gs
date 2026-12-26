@@ -514,7 +514,7 @@ function ensureZonedSheetsForZone(zoneName) {
     'REPORTS_SOP',
     'CUSTOMER_COMPLAINTS'
   ];
-  const materialHeaders = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemType', 'itemName', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
+  const materialHeaders = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemType', 'itemName', 'uom', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
   const ccHeaders = ['id', 'dateTime', 'customerName', 'style', 'size', 'complaintDetails', 'pcsCount', 'immediateAction', 'rootCause', 'correctiveAction', 'pendingAction', 'effectiveAfterThreeMonths', 'closedOn', 'images', 'status', 'createdBy', 'zone', 'timestamp'];
 
   zonedModules.forEach(function(mod) {
@@ -688,7 +688,7 @@ function saveDataToSheet(sheetName, data, adminActivity = false, admin = 'SYSTEM
 
     if (headers.length === 0) {
       if (normSheet.indexOf('MATERIAL') !== -1 || normResolved.indexOf('MATERIAL') !== -1) {
-        headers = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemType', 'itemName', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
+        headers = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemType', 'itemName', 'uom', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
       } else if (isUserSheet) {
         headers = ['userCode', 'username', 'password', 'role', 'location', 'zone', 'restrictions', 'canDownload', 'userSettings'];
       } else {
@@ -884,6 +884,7 @@ function getDataFromSheet(sheetName) {
           obj['materialType'] = cellVal;
           obj['materialCategory'] = cellVal;
         } else if (normKey === 'itemtype' || normKey === 'itemcategory') obj['itemType'] = cellVal;
+        else if (normKey === 'uom' || normKey === 'unitofmaterial' || normKey === 'materialuom') obj['uom'] = cellVal;
         else if (normKey === 'item') obj['item'] = cellVal;
         else if (normKey === 'color' || normKey === 'colour') obj['color'] = cellVal;
         else if (normKey === 'unit') obj['unit'] = cellVal;
@@ -2310,6 +2311,7 @@ function api_saveMaterialReportBulk(data) {
         materialType: materialType || materialCategory || item.materialType || item.materialCategory || "Packing Material",
         itemType: item.itemType || itemType || "",
         itemName: item.itemName || "",
+        uom: item.uom || "",
         receivedQuantity: item.receivedQuantity || 0,
         checkedQuantity: item.checkedQuantity || 0,
         passQuantity: item.passQuantity || 0,

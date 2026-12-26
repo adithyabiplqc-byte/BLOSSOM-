@@ -38,6 +38,7 @@ const CANONICAL_KEYS: { [canonical: string]: string[] } = {
   worker: ['worker', 'operator', 'operatorname', 'operator_name', 'workername', 'worker_name', 'WORKER', 'Worker', 'operatorName', 'workerName'],
   materialType: ['materialtype', 'material_type', 'materialcategory', 'material_category', 'materialType', 'materialCategory'],
   itemType: ['itemtype', 'item_type', 'itemcategory', 'item_category', 'itemType', 'itemCategory'],
+  uom: ['uom', 'unitofmaterial', 'unit_of_material', 'unitOfMaterial', 'UOM', 'materialuom', 'material_uom'],
   customerName: ['customername', 'customer_name', 'customer', 'customerName', 'shop', 'distributor', 'customer_shop_distributor', 'customershopdistributor', 'customer_shop', 'customershop'],
   complaintDetails: ['complaintdetails', 'complaint_details', 'complaintDetails', 'details_of_complaint', 'detailsofcomplaint', 'complaint', 'details', 'defectdetails', 'defect_details'],
   pcsCount: ['pcscount', 'pcs_count', 'pcsCount', 'noofpcs', 'no_of_pcs', 'pieces', 'pcs', 'complaintpcs', 'complaint_pcs'],
@@ -251,6 +252,7 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
   const [selectedMatrixDate, setSelectedMatrixDate] = useState<string>('ALL');
   const [visibleCount, setVisibleCount] = useState<number>(INITIAL_VISIBLE_ROWS);
   const loadMoreRef = useRef<HTMLTableRowElement | null>(null);
+  const tableScrollRef = useRef<HTMLDivElement | null>(null);
   const [deleteConfirmation, setDeleteConfirmation] = useState<{ isOpen: boolean; row: any }>({ isOpen: false, row: null });
   const [deleting, setDeleting] = useState(false);
 
@@ -847,6 +849,7 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
         'materialType',
         'itemType',
         'itemName',
+        'uom',
         'totalQty',
         'checkedQty',
         'passQty',
@@ -1058,11 +1061,14 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
           setVisibleCount(prev => Math.min(prev + LOAD_MORE_STEP, displayData.length));
         }
       },
-      { rootMargin: '900px' }
+      {
+        root: id === 'B1' ? tableScrollRef.current : null,
+        rootMargin: '900px'
+      }
     );
     observer.observe(sentinel);
     return () => observer.disconnect();
-  }, [visibleCount, displayData.length]);
+  }, [visibleCount, displayData.length, id]);
 
   const formatHeaderLabel = (h: string) => {
     const mappings: { [key: string]: string } = {
@@ -1085,6 +1091,7 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
       billNo: 'BILL NO',
       supplierName: 'SUPPLIER NAME',
       itemName: 'ITEM NAME',
+      uom: 'UOM',
       style: 'STYLE',
       receivedQuantity: 'TOTAL QUANTITY RECEIVED',
       checkedQuantity: 'CHECKED QTY',
@@ -1380,14 +1387,183 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
 
 
 
+  const formatCompactTimestamp = (val: any): string => {
+    if (!val) return '-';
+    try {
+      const d = new Date(val);
+      if (isNaN(d.getTime())) return String(val);
+      const dd = String(d.getDate()).padStart(2, '0');
+      const mm = String(d.getMonth() + 1).padStart(2, '0');
+      const yy = String(d.getFullYear()).slice(-2);
+      const hrs = d.getHours();
+      const mins = String(d.getMinutes()).padStart(2, '0');
+      const ampm = hrs >= 12 ? 'PM' : 'AM';
+      const h12 = hrs % 12 || 12;
+      return `${dd}/${mm}/${yy} ${h12}:${mins}${ampm}`;
+    } catch (e) {
+      return String(val);
+    }
+  };
+
+  const getB1ColClass = (h: string): string => {
+    switch (h) {
+      case 'timestamp': return 'max-w-[104px]';
+      case 'receivedDate':
+      case 'checkingDate': return 'max-w-[72px]';
+      case 'supplierName': return 'max-w-[122px]';
+      case 'billNo': return 'max-w-[70px]';
+      case 'grn': return 'max-w-[48px]';
+      case 'materialType': return 'max-w-[76px]';
+      case 'itemType': return 'max-w-[92px]';
+      case 'itemName': return 'max-w-[162px]';
+      case 'uom': return 'max-w-[44px] text-center';
+      case 'totalQty':
+      case 'checkedQty':
+      case 'passQty':
+      case 'rejectedQty': return 'text-right max-w-[54px]';
+      case 'itemRemarks':
+      case 'generalRemarks': return 'max-w-[80px]';
+      case 'inspector': return 'max-w-[78px]';
+      case 'zone': return 'max-w-[72px]';
+      default: return '';
+    }
+  };
+
+  const renderB1CellContent = (h: string, val: any) => {
+    if (h === 'timestamp') {
+      const fullStr = val ? (() => { try { return new Date(val).toLocaleString(); } catch { return String(val); } })() : '-';
+      return (
+        <span className="font-sans text-[10px] font-medium text-slate-600 tabular-nums block truncate" title={fullStr}>
+          {formatCompactTimestamp(val)}
+        </span>
+      );
+    }
+    if (h === 'receivedDate' || h === 'checkingDate') {
+      let dateStr = '-';
+      if (val !== null && val !== undefined && String(val).trim() !== '') {
+        if (typeof val === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(val.trim())) {
+          dateStr = val.trim();
+        } else {
+          try {
+            const d = new Date(val);
+            if (!isNaN(d.getTime())) {
+              dateStr = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+            } else {
+              dateStr = String(val).trim();
+            }
+          } catch {
+            dateStr = String(val).trim();
+          }
+        }
+      }
+      return (
+        <span className="font-sans text-[10px] font-medium text-slate-600 tabular-nums block truncate" title={dateStr}>
+          {dateStr}
+        </span>
+      );
+    }
+    const rawStr = val === null || val === undefined || String(val).trim() === '' ? '-' : String(val).trim();
+    if (h === 'billNo' || h === 'grn') {
+      return (
+        <span className="font-sans text-[10.5px] font-bold text-indigo-700 block truncate" title={rawStr}>
+          {rawStr}
+        </span>
+      );
+    }
+    if (h === 'uom') {
+      return (
+        <span className="font-sans text-[10px] font-bold text-indigo-700 uppercase block text-center truncate" title={rawStr}>
+          {rawStr}
+        </span>
+      );
+    }
+    if (h === 'totalQty') {
+      return <span className="font-sans text-[10.5px] font-bold text-slate-800 tabular-nums block text-right" title={rawStr}>{rawStr}</span>;
+    }
+    if (h === 'checkedQty') {
+      return <span className="font-sans text-[10.5px] font-bold text-indigo-700 tabular-nums block text-right" title={rawStr}>{rawStr}</span>;
+    }
+    if (h === 'passQty') {
+      return <span className="font-sans text-[10.5px] font-bold text-emerald-700 tabular-nums block text-right" title={rawStr}>{rawStr}</span>;
+    }
+    if (h === 'rejectedQty') {
+      const n = Number(val);
+      const hasRej = !isNaN(n) && n > 0;
+      return (
+        <span
+          className={`font-sans text-[10.5px] tabular-nums block text-right rounded px-1 ${hasRej ? 'font-black text-rose-700 bg-rose-50' : 'text-slate-400 font-semibold'}`}
+          title={rawStr}
+        >
+          {rawStr}
+        </span>
+      );
+    }
+    if (h === 'itemType') {
+      return (
+        <span className="font-sans text-[10px] font-extrabold text-indigo-900 uppercase tracking-tight block truncate" title={rawStr}>
+          {rawStr}
+        </span>
+      );
+    }
+    if (h === 'materialType') {
+      return (
+        <span className="font-sans text-[10px] font-semibold text-slate-600 block truncate" title={rawStr}>
+          {rawStr}
+        </span>
+      );
+    }
+    if (h === 'supplierName') {
+      return (
+        <span className="font-sans text-[10.5px] font-semibold text-slate-800 block truncate" title={rawStr}>
+          {rawStr}
+        </span>
+      );
+    }
+    if (h === 'itemName') {
+      return (
+        <span className="font-sans text-[10.5px] font-medium text-slate-700 block truncate" title={rawStr}>
+          {rawStr}
+        </span>
+      );
+    }
+    if (h === 'inspector') {
+      return (
+        <span className="font-sans text-[10px] font-bold text-slate-700 uppercase block truncate" title={rawStr}>
+          {rawStr}
+        </span>
+      );
+    }
+    if (h === 'zone') {
+      const zUpper = rawStr.toUpperCase();
+      const dotColor = zUpper === 'KERALA'
+        ? 'bg-emerald-500'
+        : zUpper === 'TIRUPUR'
+          ? 'bg-indigo-500'
+          : zUpper === 'BANGALORE'
+            ? 'bg-amber-500'
+            : 'bg-slate-400';
+      return (
+        <span className="inline-flex items-center gap-1 font-sans text-[10px] font-bold text-slate-700 uppercase max-w-full" title={rawStr}>
+          {rawStr !== '-' && <span className={`w-1.5 h-1.5 rounded-full shrink-0 ${dotColor}`} />}
+          <span className="truncate">{rawStr}</span>
+        </span>
+      );
+    }
+    return (
+      <span className="font-sans text-[10px] text-slate-500 block truncate" title={rawStr}>
+        {rawStr}
+      </span>
+    );
+  };
+
   return (
-    <div className="space-y-6">
-      <div className="flex flex-col md:flex-row justify-between items-center gap-4 bg-white p-4 rounded-2xl shadow-sm border border-slate-100">
-        <div className="flex flex-wrap items-center gap-4 w-full md:w-auto">
+    <div className="space-y-3 font-sans">
+      <div className="flex flex-col md:flex-row justify-between items-center gap-3 bg-white px-3.5 py-2.5 rounded-2xl shadow-sm border border-slate-200/80 shrink-0">
+        <div className="flex flex-wrap items-center gap-3 w-full md:w-auto">
           <div className="flex items-center gap-2">
             <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Zone:</span>
             <SearchableSelect 
-              className="py-1 px-3 text-xs w-32 disabled:bg-slate-50 disabled:text-slate-400 font-bold bg-white border border-slate-200 rounded-lg shadow-sm"
+              className="py-1 px-3 text-xs w-40 disabled:bg-slate-50 disabled:text-slate-400 font-bold bg-white border border-slate-200 rounded-lg shadow-sm"
               value={selectedZone}
               onChange={e => {
                 const newZone = e.target.value;
@@ -1406,9 +1582,9 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
           </div>
           {id === 'B1' && (
             <div className="flex items-center gap-2">
-              <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest">Item Type:</span>
+              <span className="text-[10px] font-black text-slate-400 uppercase tracking-widest whitespace-nowrap">Item Type:</span>
               <SearchableSelect
-                className="py-1 px-3 text-xs w-44 font-bold bg-white border border-slate-200 rounded-lg shadow-sm"
+                className="py-1 px-3 text-xs w-52 font-bold bg-white border border-slate-200 rounded-lg shadow-sm"
                 value={selectedItemType}
                 onChange={e => setSelectedItemType(e.target.value)}
               >
@@ -1673,12 +1849,27 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
         </div>
       )}
 
-      <div className="overflow-x-auto glass-card">
-        <table className="w-full text-left border-collapse">
-          <thead>
-            <tr className="bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700">
-              {headers.map(h => <th key={h} className="p-3 text-[9px] font-black uppercase text-slate-500 dark:text-slate-400 tracking-widest">{formatHeaderLabel(h)}</th>)}
-              {(id === 'B9' || user.role === 'ADMIN') && <th className="p-3 text-[9px] font-black uppercase text-slate-500 dark:text-slate-400 tracking-widest text-right">Action</th>}
+      <div ref={tableScrollRef} className={`${id === 'B1' ? 'rounded-2xl border border-slate-200/90 bg-white shadow-sm max-h-[calc(100vh-195px)] overflow-y-auto' : 'glass-card'} overflow-x-auto`}>
+        <table className={`w-full text-left border-collapse font-sans ${id === 'B1' ? 'table-auto' : ''}`}>
+          <thead className={id === 'B1' ? 'sticky top-0 z-10' : ''}>
+            <tr className={id === 'B1' ? 'bg-gradient-to-r from-slate-100 via-indigo-50/70 to-slate-100 border-b-2 border-indigo-200/90' : 'bg-slate-50 dark:bg-slate-800/80 border-b border-slate-200 dark:border-slate-700'}>
+              {headers.map(h => (
+                <th
+                  key={h}
+                  className={
+                    id === 'B1'
+                      ? `px-1.5 py-2 text-[9px] font-black uppercase text-slate-700 tracking-wide leading-tight align-bottom ${getB1ColClass(h)}`
+                      : 'p-3 text-[9px] font-black uppercase text-slate-500 dark:text-slate-400 tracking-widest'
+                  }
+                >
+                  {formatHeaderLabel(h)}
+                </th>
+              ))}
+              {(id === 'B9' || user.role === 'ADMIN') && (
+                <th className={id === 'B1' ? 'px-1.5 py-2 text-[9px] font-black uppercase text-slate-700 tracking-wide text-right w-8' : 'p-3 text-[9px] font-black uppercase text-slate-500 dark:text-slate-400 tracking-widest text-right'}>
+                  {id === 'B1' ? 'ACT' : 'Action'}
+                </th>
+              )}
             </tr>
           </thead>
           <tbody>
@@ -1686,14 +1877,28 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
               <tr><td colSpan={headers.length + (id === 'B9' || user.role === 'ADMIN' ? 1 : 0)} className="p-10 text-center text-slate-400 italic text-sm">No data matches your filters.</td></tr>
             ) : (
               visibleData.map((row, i) => (
-                <tr key={row.id || i} className="border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors">
+                <tr
+                  key={row.id || i}
+                  className={
+                    id === 'B1'
+                      ? 'border-b border-slate-100 odd:bg-white even:bg-slate-50/55 hover:bg-indigo-50/60 transition-colors'
+                      : 'border-b border-slate-100 dark:border-slate-800 hover:bg-slate-50/50 dark:hover:bg-slate-800/40 transition-colors'
+                  }
+                >
                   {headers.map(h => (
-                    <td key={h} className="p-3 text-xs text-slate-650 dark:text-slate-300 font-medium">
-                      {renderCellContent(h, row[h], row)}
+                    <td
+                      key={h}
+                      className={
+                        id === 'B1'
+                          ? `px-1.5 py-1.5 text-[10.5px] whitespace-nowrap align-middle ${getB1ColClass(h)}`
+                          : 'p-3 text-xs text-slate-650 dark:text-slate-300 font-medium'
+                      }
+                    >
+                      {id === 'B1' ? renderB1CellContent(h, row[h]) : renderCellContent(h, row[h], row)}
                     </td>
                   ))}
                   {(id === 'B9' || user.role === 'ADMIN') && (
-                    <td className="p-3 text-right whitespace-nowrap space-x-1.5">
+                    <td className={id === 'B1' ? 'px-1 py-1 text-right whitespace-nowrap align-middle' : 'p-3 text-right whitespace-nowrap space-x-1.5'}>
                       {id === 'B9' && (
                         <button
                           type="button"
@@ -1709,10 +1914,10 @@ const DataView: React.FC<DataViewProps> = ({ id, user, globalZone, settings, set
                         <button
                           type="button"
                           onClick={() => handleDelete(row)}
-                          className="p-1.5 text-rose-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors inline-flex items-center justify-center cursor-pointer"
+                          className={`${id === 'B1' ? 'p-1' : 'p-1.5'} text-rose-400 hover:text-rose-600 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-lg transition-colors inline-flex items-center justify-center cursor-pointer`}
                           title="Delete record"
                         >
-                          <Icon name="trash-2" size={14} />
+                          <Icon name="trash-2" size={id === 'B1' ? 12 : 14} />
                         </button>
                       )}
                     </td>

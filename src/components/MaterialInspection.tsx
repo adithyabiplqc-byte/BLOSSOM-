@@ -1,6 +1,6 @@
 import React, { useState, useMemo, useEffect } from 'react';
 import { api } from '../services/api';
-import { SUPPLIERS, ITEMS, ZONES, MATERIAL_ITEM_TYPES } from '../constants';
+import { SUPPLIERS, ITEMS, ZONES, MATERIAL_ITEM_TYPES, MATERIAL_UOM_OPTIONS } from '../constants';
 import Icon from './Icon';
 import SearchableSelect from './SearchableSelect';
 import { parseSettingList, getEffectiveZones, getDropboxList } from '../utils/settingUtils';
@@ -15,6 +15,7 @@ interface MaterialInspectionProps {
 
 interface InspectionItem {
   itemName: string;
+  uom: string;
   receivedQuantity: string;
   checkedQuantity: string;
   passQuantity: string;
@@ -62,7 +63,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
   });
 
   const [items, setItems] = useState<InspectionItem[]>([
-    { itemName: '', receivedQuantity: '', checkedQuantity: '', passQuantity: '', rejectedQuantity: '', remarks: '' }
+    { itemName: '', uom: '', receivedQuantity: '', checkedQuantity: '', passQuantity: '', rejectedQuantity: '', remarks: '' }
   ]);
 
   const [validationErrors, setValidationErrors] = useState<Record<string, boolean>>({});
@@ -79,7 +80,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
   const addItem = () => {
     setItems(prev => [
       ...prev,
-      { itemName: '', receivedQuantity: '', checkedQuantity: '', passQuantity: '', rejectedQuantity: '', remarks: '' }
+      { itemName: '', uom: '', receivedQuantity: '', checkedQuantity: '', passQuantity: '', rejectedQuantity: '', remarks: '' }
     ]);
   };
 
@@ -151,7 +152,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
       checkingDate: new Date().toISOString().split('T')[0],
       remarks: ''
     });
-    setItems([{ itemName: '', receivedQuantity: '', checkedQuantity: '', passQuantity: '', rejectedQuantity: '', remarks: '' }]);
+    setItems([{ itemName: '', uom: '', receivedQuantity: '', checkedQuantity: '', passQuantity: '', rejectedQuantity: '', remarks: '' }]);
     setValidationErrors({});
     setErrorMessage(null);
   };
@@ -208,6 +209,10 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
       if (!item.itemName || !item.itemName.trim() || item.itemName.toLowerCase().includes('select')) {
         errors[`item_${idx}_itemName`] = true;
         missingFields.push(`Row ${rowNum} Item Name`);
+      }
+      if (!item.uom || !item.uom.trim() || item.uom.toLowerCase().includes('select')) {
+        errors[`item_${idx}_uom`] = true;
+        missingFields.push(`Row ${rowNum} UOM`);
       }
       if (item.receivedQuantity === '' || item.receivedQuantity === null || isNaN(Number(item.receivedQuantity))) {
         errors[`item_${idx}_receivedQuantity`] = true;
@@ -463,23 +468,23 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
           {items.map((item, idx) => (
             <div 
               key={idx} 
-              className="flex flex-col md:flex-row gap-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs relative transition-all"
+              className="flex flex-col lg:flex-row lg:items-end gap-3 p-4 rounded-xl border border-slate-200 dark:border-slate-800 bg-white dark:bg-slate-900 shadow-xs relative transition-all"
             >
               {/* Row index indicator */}
-              <div className="self-start md:self-center px-2 py-1 bg-slate-100 dark:bg-slate-800 rounded-lg text-[10px] font-black text-slate-500 shrink-0">
+              <div className="self-start lg:self-end h-[42px] px-2.5 flex items-center justify-center bg-slate-100 dark:bg-slate-800 rounded-lg text-[10px] font-black text-slate-500 shrink-0 tabular-nums">
                 #{idx + 1}
               </div>
 
               {/* Item Name */}
-              <div className="flex-1 min-w-0 space-y-1">
-                <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tighter">
+              <div className="flex-[2.2] min-w-0 lg:min-w-[240px] space-y-1.5">
+                <label className="block whitespace-nowrap leading-none text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tight">
                   Item Name
                 </label>
                 <SearchableSelect 
                   value={item.itemName} 
                   onChange={e => updateItem(idx, 'itemName', e.target.value)}
                   multiline={true}
-                  className={`w-full text-xs font-bold py-1.5 px-2.5 rounded-lg border-2 outline-none transition-all ${
+                  className={`w-full text-xs font-bold py-2 px-3 rounded-lg border-2 outline-none transition-all ${
                     validationErrors[`item_${idx}_itemName`]
                       ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950'
                       : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
@@ -490,9 +495,28 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
                 </SearchableSelect>
               </div>
 
+              {/* UOM (Unit of Material) */}
+              <div className="w-full lg:w-[92px] shrink-0 space-y-1.5">
+                <label className="block whitespace-nowrap leading-none text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tight">
+                  UOM
+                </label>
+                <select
+                  value={item.uom}
+                  onChange={e => updateItem(idx, 'uom', e.target.value)}
+                  className={`w-full h-[42px] bg-white dark:bg-slate-900 text-xs font-bold px-2.5 rounded-lg border-2 outline-none transition-all cursor-pointer ${
+                    validationErrors[`item_${idx}_uom`]
+                      ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950'
+                      : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
+                  }`}
+                >
+                  <option value="">UOM...</option>
+                  {MATERIAL_UOM_OPTIONS.map((u: string) => <option key={u} value={u}>{u}</option>)}
+                </select>
+              </div>
+
               {/* Received Qty */}
-              <div className="w-full md:w-28 shrink-0 min-w-[85px] space-y-1">
-                <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tighter">
+              <div className="w-full lg:w-[112px] shrink-0 space-y-1.5">
+                <label className="block whitespace-nowrap leading-none text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tight">
                   Received Qty
                 </label>
                 <input 
@@ -501,7 +525,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
                   placeholder="0"
                   value={item.receivedQuantity} 
                   onChange={e => updateItem(idx, 'receivedQuantity', e.target.value)}
-                  className={`w-full text-xs font-bold py-1.5 px-2.5 rounded-lg border-2 outline-none transition-all ${
+                  className={`w-full h-[42px] bg-white dark:bg-slate-900 text-xs font-bold font-sans tabular-nums px-3 rounded-lg border-2 outline-none transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
                     validationErrors[`item_${idx}_receivedQuantity`]
                       ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950'
                       : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
@@ -510,8 +534,8 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
               </div>
 
               {/* Checked Qty */}
-              <div className="w-full md:w-28 shrink-0 min-w-[85px] space-y-1">
-                <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tighter">
+              <div className="w-full lg:w-[112px] shrink-0 space-y-1.5">
+                <label className="block whitespace-nowrap leading-none text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tight">
                   Checked Qty
                 </label>
                 <input 
@@ -520,7 +544,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
                   placeholder="0"
                   value={item.checkedQuantity} 
                   onChange={e => updateItem(idx, 'checkedQuantity', e.target.value)}
-                  className={`w-full text-xs font-bold py-1.5 px-2.5 rounded-lg border-2 outline-none transition-all ${
+                  className={`w-full h-[42px] bg-white dark:bg-slate-900 text-xs font-bold font-sans tabular-nums px-3 rounded-lg border-2 outline-none transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
                     validationErrors[`item_${idx}_checkedQuantity`]
                       ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950'
                       : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
@@ -529,8 +553,8 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
               </div>
 
               {/* Pass Qty */}
-              <div className="w-full md:w-28 shrink-0 min-w-[85px] space-y-1">
-                <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tighter">
+              <div className="w-full lg:w-[104px] shrink-0 space-y-1.5">
+                <label className="block whitespace-nowrap leading-none text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tight">
                   Pass Qty
                 </label>
                 <input 
@@ -539,7 +563,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
                   placeholder="0"
                   value={item.passQuantity} 
                   onChange={e => updateItem(idx, 'passQuantity', e.target.value)}
-                  className={`w-full text-xs font-bold py-1.5 px-2.5 rounded-lg border-2 outline-none transition-all ${
+                  className={`w-full h-[42px] bg-white dark:bg-slate-900 text-xs font-bold font-sans tabular-nums px-3 rounded-lg border-2 outline-none transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
                     validationErrors[`item_${idx}_passQuantity`]
                       ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950'
                       : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
@@ -548,8 +572,8 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
               </div>
 
               {/* Rejected Qty */}
-              <div className="w-full md:w-28 shrink-0 min-w-[85px] space-y-1">
-                <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tighter">
+              <div className="w-full lg:w-[112px] shrink-0 space-y-1.5">
+                <label className="block whitespace-nowrap leading-none text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tight">
                   Rejected Qty
                 </label>
                 <input 
@@ -558,7 +582,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
                   placeholder="0"
                   value={item.rejectedQuantity} 
                   onChange={e => updateItem(idx, 'rejectedQuantity', e.target.value)}
-                  className={`w-full text-xs font-bold py-1.5 px-2.5 rounded-lg border-2 outline-none transition-all ${
+                  className={`w-full h-[42px] bg-white dark:bg-slate-900 text-xs font-bold font-sans tabular-nums px-3 rounded-lg border-2 outline-none transition-all [appearance:textfield] [&::-webkit-outer-spin-button]:appearance-none [&::-webkit-inner-spin-button]:appearance-none ${
                     validationErrors[`item_${idx}_rejectedQuantity`]
                       ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950'
                       : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
@@ -567,8 +591,8 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
               </div>
 
               {/* Item Remarks */}
-              <div className="w-full md:w-44 md:min-w-[130px] flex-1 space-y-1">
-                <label className="text-[9px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tighter">
+              <div className="w-full lg:min-w-[140px] flex-1 space-y-1.5">
+                <label className="block whitespace-nowrap leading-none text-[10px] font-bold text-slate-500 dark:text-slate-400 uppercase tracking-tight">
                   Remarks
                 </label>
                 <input 
@@ -576,7 +600,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
                   placeholder="Remarks"
                   value={item.remarks} 
                   onChange={e => updateItem(idx, 'remarks', e.target.value)}
-                  className={`w-full text-xs font-bold py-1.5 px-2.5 rounded-lg border-2 outline-none transition-all ${
+                  className={`w-full h-[42px] bg-white dark:bg-slate-900 text-xs font-bold px-3 rounded-lg border-2 outline-none transition-all ${
                     validationErrors[`item_${idx}_remarks`]
                       ? 'border-rose-500 ring-2 ring-rose-200 dark:ring-rose-950'
                       : 'border-slate-200 dark:border-slate-700 focus:border-indigo-500'
@@ -588,7 +612,7 @@ const MaterialInspection: React.FC<MaterialInspectionProps> = ({ user, settings,
                 <button 
                   type="button" 
                   onClick={() => removeItem(idx)}
-                  className="md:self-end p-2 bg-rose-50 text-rose-600 rounded-lg hover:bg-rose-600 hover:text-white transition-all cursor-pointer shrink-0"
+                  className="lg:self-end h-[42px] w-[42px] flex items-center justify-center bg-rose-50 text-rose-600 rounded-lg hover:bg-rose-600 hover:text-white transition-all cursor-pointer shrink-0"
                   title="Remove Item Row"
                 >
                   <Icon name="trash-2" size={16} />

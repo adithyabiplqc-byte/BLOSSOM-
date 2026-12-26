@@ -13,7 +13,7 @@ const CONFIG_FILE = path.join(process.cwd(), ".gas_url");
 const CONFIG_DRIVE_FILE = path.join(process.cwd(), ".gas_drive_url");
 const SPREADSHEET_FILE = path.join(process.cwd(), ".gas_spreadsheet_id");
 
-const USER_SHEET_URL = "https://script.google.com/macros/s/AKfycbzHWMlDOvJ5mr_Urd76OXEt3Wbhz2klk3rXDINtPOoctWJGdiUgLm68abhsBOeYqafC9w/exec";
+const USER_SHEET_URL = "https://script.google.com/macros/s/AKfycbyL_MvOPBQF_6MXQqSkbubOnd1v8N040U90JhXtvAvw5crN-GVQCzNHWAMfIOjBihzPug/exec";
 const USER_DRIVE_URL = "https://script.google.com/macros/s/AKfycbyKWMLBVEs8L_5K-j4COuyNUGxngjs0NlG2Um3RuXwZZmIM5-lAof3sEfONj581y-lJ/exec";
 
 const HARDCODED_GAS_URLS = [USER_SHEET_URL];
@@ -22,7 +22,7 @@ const HARDCODED_DRIVE_URL = USER_DRIVE_URL;
 
 // Auto-initialize connection configuration files on container boot so every device works out of the box
 try {
-  if (!fs.existsSync(CONFIG_FILE) || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzyJE21jeRLP") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbxd") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwK") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzr") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzk") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwovJafP") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwD3") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzbw") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwYSCpiux23UQp0I66XtYLC0STD494rcPN7FmOe6JsW4qym_gLbdNkpqvizbGKSfVqs")) {
+  if (!fs.existsSync(CONFIG_FILE) || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzyJE21jeRLP") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbxd") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwK") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzr") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzk") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwovJafP") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwD3") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzbw") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbzHWM") || fs.readFileSync(CONFIG_FILE, 'utf8').includes("AKfycbwYSCpiux23UQp0I66XtYLC0STD494rcPN7FmOe6JsW4qym_gLbdNkpqvizbGKSfVqs")) {
     fs.writeFileSync(CONFIG_FILE, USER_SHEET_URL);
     console.log("[BOOT CONFIG] Auto-initialized permanent Google Sheets URL:", USER_SHEET_URL);
   }
@@ -655,7 +655,7 @@ async function getFirestoreConfig() {
     if (fs.existsSync(SPREADSHEET_FILE)) localSpreadsheetId = fs.readFileSync(SPREADSHEET_FILE, 'utf8').trim();
     if (fs.existsSync(CONFIG_DRIVE_FILE)) localGasDriveUrl = fs.readFileSync(CONFIG_DRIVE_FILE, 'utf8').trim();
 
-    if (localGasUrl && !localGasUrl.includes("AKfycbwK") && !localGasUrl.includes("AKfycbzr") && !localGasUrl.includes("AKfycbwovJafP") && !localGasUrl.includes("AKfycbwD3") && !localGasUrl.includes("AKfycbzbw")) {
+    if (localGasUrl && !localGasUrl.includes("AKfycbwK") && !localGasUrl.includes("AKfycbzr") && !localGasUrl.includes("AKfycbwovJafP") && !localGasUrl.includes("AKfycbwD3") && !localGasUrl.includes("AKfycbzbw") && !localGasUrl.includes("AKfycbzHWM")) {
       cachedFsConfig = { gasUrl: localGasUrl, spreadsheetId: localSpreadsheetId || "BOUND_TO_SCRIPT", gasDriveUrl: localGasDriveUrl };
     }
   } catch (e) {}
@@ -3372,6 +3372,7 @@ function executeLocalAction(action: string, params: any[]): any {
         materialType: materialType || materialCategory || item.materialType || item.materialCategory || "Packing Material",
         itemType: item.itemType || itemType || "",
         itemName: item.itemName || "",
+        uom: item.uom || "",
         receivedQuantity: item.receivedQuantity || 0,
         checkedQuantity: item.checkedQuantity || 0,
         passQuantity: item.passQuantity || 0,
@@ -3495,7 +3496,7 @@ async function startServer() {
       }
       const fsConfig = await getFirestoreConfig();
       if (fsConfig) {
-        if (fsConfig.gasUrl && (fsConfig.gasUrl.includes("AKfycbzyJE21jeRLP") || fsConfig.gasUrl.includes("AKfycbwK") || fsConfig.gasUrl.includes("AKfycbwovJafP") || fsConfig.gasUrl.includes("AKfycbwD3") || fsConfig.gasUrl.includes("AKfycbzbw"))) {
+        if (fsConfig.gasUrl && (fsConfig.gasUrl.includes("AKfycbzyJE21jeRLP") || fsConfig.gasUrl.includes("AKfycbwK") || fsConfig.gasUrl.includes("AKfycbwovJafP") || fsConfig.gasUrl.includes("AKfycbwD3") || fsConfig.gasUrl.includes("AKfycbzbw") || fsConfig.gasUrl.includes("AKfycbzHWM"))) {
           await saveFirestoreConfig(USER_SHEET_URL, fsConfig.spreadsheetId || "BOUND_TO_SCRIPT", fsConfig.gasDriveUrl || "");
           console.log(`[BOOT AUTO-HEAL] Updated Firestore GAS URL to new endpoint: ${USER_SHEET_URL}`);
         } else if (fsConfig.gasUrl && !fs.existsSync(CONFIG_FILE)) {
@@ -3585,7 +3586,7 @@ async function startServer() {
       fsDriveUrl = fsConfig.gasDriveUrl || "";
 
       // Auto-heal local files from Firestore configuration independently
-      if (fsUrl && fsUrl !== fileUrl && !fsUrl.includes("AKfycbzyJE21jeRLP") && !fsUrl.includes("AKfycbwK") && !fsUrl.includes("AKfycbwovJafP") && !fsUrl.includes("AKfycbwD3") && !fsUrl.includes("AKfycbzbw")) {
+      if (fsUrl && fsUrl !== fileUrl && !fsUrl.includes("AKfycbzyJE21jeRLP") && !fsUrl.includes("AKfycbwK") && !fsUrl.includes("AKfycbwovJafP") && !fsUrl.includes("AKfycbwD3") && !fsUrl.includes("AKfycbzbw") && !fsUrl.includes("AKfycbzHWM")) {
         try {
           fs.writeFileSync(CONFIG_FILE, fsUrl.trim());
           console.log(`[AUTO-HEAL SERVER] Recreated CONFIG_FILE from Firestore: ${fsUrl}`);

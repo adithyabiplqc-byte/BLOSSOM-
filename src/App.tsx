@@ -1,18 +1,17 @@
-import React, { useState, useEffect, useCallback, useRef, Suspense, lazy } from 'react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
 import { motion } from 'motion/react';
 import { api } from './services/api';
 import Icon from './components/Icon';
 import ErrorBoundary from './components/ErrorBoundary';
 import Login from './components/Login';
 import UserDashboard from './components/UserDashboard';
+import AdminDashboard from './components/AdminDashboard';
+import WorkorderDashboard from './components/WorkorderDashboard';
+import SubmoduleContainer from './components/SubmoduleContainer';
+import ConnectionGuide from './components/ConnectionGuide';
 import { ZONES } from './constants';
 import { INITIAL_DB } from './data/initialDb';
 import { isModuleRestricted, normalizeRestrictions, normalizeCanDownload } from './utils/restrictions';
-
-const AdminDashboard = lazy(() => import('./components/AdminDashboard'));
-const WorkorderDashboard = lazy(() => import('./components/WorkorderDashboard'));
-const SubmoduleContainer = lazy(() => import('./components/SubmoduleContainer'));
-const ConnectionGuide = lazy(() => import('./components/ConnectionGuide'));
 
 const compactSettingsForCache = (s: any) => {
   if (!s || typeof s !== 'object') return s;
@@ -665,13 +664,11 @@ const App: React.FC = () => {
             {connectionError && (
               <div className="fixed inset-0 z-[100] bg-slate-900/50 backdrop-blur-sm flex items-center justify-center p-4">
                 <div className="max-w-2xl w-full">
-                  <Suspense fallback={<div className="p-8 text-center text-white text-xs font-bold uppercase tracking-widest">Loading Setup...</div>}>
-                    <ConnectionGuide 
-                      error={connectionError === "CONFIGURATION_MODE" ? "User Configuration Mode" : connectionError} 
-                      onClose={() => setConnectionError(null)} 
-                      isPermanentlyConnected={isPermanentlyConnected}
-                    />
-                  </Suspense>
+                  <ConnectionGuide 
+                    error={connectionError === "CONFIGURATION_MODE" ? "User Configuration Mode" : connectionError} 
+                    onClose={() => setConnectionError(null)} 
+                    isPermanentlyConnected={isPermanentlyConnected}
+                  />
                 </div>
               </div>
             )}
@@ -802,18 +799,16 @@ const App: React.FC = () => {
             {connectionError === 'CONFIGURATION_MODE' && (
               <div className="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm flex items-center justify-center p-4 overflow-y-auto">
                 <div className="max-w-2xl w-full my-8">
-                  <Suspense fallback={<div className="p-8 text-center text-white text-xs font-bold uppercase tracking-widest">Loading Setup...</div>}>
-                    <ConnectionGuide 
-                      error="User Configuration Mode" 
-                      onClose={() => setConnectionError(null)} 
-                      isPermanentlyConnected={isPermanentlyConnected}
-                    />
-                  </Suspense>
+                  <ConnectionGuide 
+                    error="User Configuration Mode" 
+                    onClose={() => setConnectionError(null)} 
+                    isPermanentlyConnected={isPermanentlyConnected}
+                  />
                 </div>
               </div>
             )}
 
-            <main className="flex-1 p-4 md:p-8 max-w-7xl mx-auto w-full animate-fade-in duration-500">
+            <main className={`flex-1 w-full mx-auto animate-fade-in duration-500 ${view === 'submodule' && ((selectedSubmodule.startsWith('B') && selectedSubmodule !== 'B8') || selectedSubmodule === 'A1') ? 'max-w-full px-2 md:px-5 py-3 md:py-5' : 'p-4 md:p-8 max-w-7xl'}`}>
               {connectionError && connectionError !== 'CONFIGURATION_MODE' && (
                 <div className="bg-rose-50 border border-rose-200 text-rose-800 p-4 rounded-2xl flex items-center justify-between mb-6 shadow-sm">
                   <div className="flex items-center gap-3">
@@ -834,76 +829,70 @@ const App: React.FC = () => {
                 </div>
               )}
 
-              <Suspense fallback={
-                <div className="flex items-center justify-center py-20">
-                  <div className="w-8 h-8 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
-                </div>
-              }>
-                {view === 'admin' && (
-                  <div className="space-y-6">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h2 className="text-3xl font-black text-slate-800 dark:text-slate-100 tracking-tight uppercase">Admin <span className="text-indigo-600 dark:text-indigo-400">Control</span></h2>
-                        <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mt-1 italic">Active Sheet: {globalZone}</p>
-                      </div>
+              {view === 'admin' && (
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-3xl font-black text-slate-800 dark:text-slate-100 tracking-tight uppercase">Admin <span className="text-indigo-600 dark:text-indigo-400">Control</span></h2>
+                      <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mt-1 italic">Active Sheet: {globalZone}</p>
                     </div>
-                    <AdminDashboard 
-                      workorders={workorders} 
-                      users={users} 
-                      setUsers={setUsers} 
-                      currentUser={user} 
-                      refreshData={fetchData} 
-                      triggerSuccess={triggerSuccess} 
-                      globalZone={globalZone} 
-                      settings={settings}
-                    />
                   </div>
-                )}
-                {view === 'workorder' && (
-                  <div className="space-y-6">
-                    <div className="flex items-center justify-between">
-                      <div>
-                        <h2 className="text-3xl font-black text-slate-800 dark:text-slate-100 tracking-tight uppercase">Workorder <span className="text-indigo-600 dark:text-indigo-400">Center</span></h2>
-                        <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mt-1 italic">Active Sheet: {globalZone}</p>
-                      </div>
-                    </div>
-                    <WorkorderDashboard 
-                      workorders={workorders} 
-                      setWorkorders={setWorkorders} 
-                      user={user} 
-                      settings={settings}
-                      refreshData={fetchData} 
-                      triggerSuccess={triggerSuccess} 
-                      globalZone={globalZone} 
-                    />
-                  </div>
-                )}
-                {view === 'user' && (
-                  <div className="space-y-6">
-                    <UserDashboard 
-                      user={effectiveUser} 
-                      onSelectSubmodule={handleSelectSubmodule} 
-                      workorders={workorders}
-                      users={users}
-                    />
-                  </div>
-                )}
-                {view === 'submodule' && (
-                  <SubmoduleContainer 
-                    id={selectedSubmodule} 
-                    user={effectiveUser} 
-                    settings={settings} 
+                  <AdminDashboard 
                     workorders={workorders} 
-                    users={users}
-                    onBack={handleBackFromSubmodule} 
-                    triggerSuccess={triggerSuccess}
-                    globalZone={globalZone}
-                    setGlobalZone={setGlobalZone}
-                    onNavigate={handleSelectSubmodule}
-                    refreshData={fetchData}
+                    users={users} 
+                    setUsers={setUsers} 
+                    currentUser={user} 
+                    refreshData={fetchData} 
+                    triggerSuccess={triggerSuccess} 
+                    globalZone={globalZone} 
+                    settings={settings}
                   />
-                )}
-              </Suspense>
+                </div>
+              )}
+              {view === 'workorder' && (
+                <div className="space-y-6">
+                  <div className="flex items-center justify-between">
+                    <div>
+                      <h2 className="text-3xl font-black text-slate-800 dark:text-slate-100 tracking-tight uppercase">Workorder <span className="text-indigo-600 dark:text-indigo-400">Center</span></h2>
+                      <p className="text-[10px] font-bold text-slate-400 dark:text-slate-500 uppercase tracking-widest mt-1 italic">Active Sheet: {globalZone}</p>
+                    </div>
+                  </div>
+                  <WorkorderDashboard 
+                    workorders={workorders} 
+                    setWorkorders={setWorkorders} 
+                    user={user} 
+                    settings={settings}
+                    refreshData={fetchData} 
+                    triggerSuccess={triggerSuccess} 
+                    globalZone={globalZone} 
+                  />
+                </div>
+              )}
+              {view === 'user' && (
+                <div className="space-y-6">
+                  <UserDashboard 
+                    user={effectiveUser} 
+                    onSelectSubmodule={handleSelectSubmodule} 
+                    workorders={workorders}
+                    users={users}
+                  />
+                </div>
+              )}
+              {view === 'submodule' && (
+                <SubmoduleContainer 
+                  id={selectedSubmodule} 
+                  user={effectiveUser} 
+                  settings={settings} 
+                  workorders={workorders} 
+                  users={users}
+                  onBack={handleBackFromSubmodule} 
+                  triggerSuccess={triggerSuccess}
+                  globalZone={globalZone}
+                  setGlobalZone={setGlobalZone}
+                  onNavigate={handleSelectSubmodule}
+                  refreshData={fetchData}
+                />
+              )}
             </main>
 
             <footer className="bg-white dark:bg-slate-900 border-t border-slate-200 dark:border-slate-800 py-4 px-4 text-center transition-colors duration-200">

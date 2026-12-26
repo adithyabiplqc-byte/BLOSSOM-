@@ -24,6 +24,14 @@ export const MATERIAL_ITEM_TYPES: string[] = [
   "PACKING MATERIAL",
   "OTHER ACCESSORIES"
 ];
+export const MATERIAL_UOM_OPTIONS: string[] = [
+  "KGS",
+  "MTR",
+  "NOS",
+  "PRS",
+  "ROL",
+  "YDS"
+];
 export const COLORS = [
   "BLACK",
   "WHITE",

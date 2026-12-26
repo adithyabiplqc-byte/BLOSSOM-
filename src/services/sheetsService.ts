@@ -1308,7 +1308,7 @@ export const sheetsService = {
 
     if (headers.length === 0) {
       if (normSheet.indexOf('MATERIAL') !== -1 || normResolved.indexOf('MATERIAL') !== -1) {
-        headers = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemType', 'itemName', 'style', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
+        headers = ['timestamp', 'receivedDate', 'checkingDate', 'grn', 'billNo', 'supplierName', 'materialType', 'itemType', 'itemName', 'uom', 'style', 'receivedQuantity', 'checkedQuantity', 'passQuantity', 'rejectedQuantity', 'itemRemarks', 'generalRemarks', 'zone', 'inspector', 'id'];
       } else if (isUserSheet) {
         headers = ['userCode', 'username', 'password', 'role', 'location', 'zone', 'restrictions', 'canDownload'];
       } else {
@@ -1340,6 +1340,16 @@ export const sheetsService = {
         await this.request(`${spreadsheetId}/values/${encodeURIComponent(resolvedName)}!${nextColChar}1?valueInputOption=USER_ENTERED`, {
           method: 'PUT',
           body: JSON.stringify({ values: [['itemType']] })
+        });
+      }
+      if (normHeaders.indexOf('uom') === -1 && normHeaders.indexOf('unitofmaterial') === -1) {
+        const colIdx = headers.length;
+        const nextColChar = colIdx < 26 ? String.fromCharCode(65 + colIdx) : `A${String.fromCharCode(65 + colIdx - 26)}`;
+        headers.push('uom');
+        sheetHeadersCache.set(resolvedName, { headers: [...headers], timestamp: Date.now() });
+        await this.request(`${spreadsheetId}/values/${encodeURIComponent(resolvedName)}!${nextColChar}1?valueInputOption=USER_ENTERED`, {
+          method: 'PUT',
+          body: JSON.stringify({ values: [['uom']] })
         });
       }
     }

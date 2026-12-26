@@ -1,19 +1,18 @@
-import React, { Suspense, lazy } from 'react';
+import React from 'react';
 import { SUBMODULES } from '../constants';
 import Icon from './Icon';
 import { isModuleRestricted } from '../utils/restrictions';
-
-const MaterialInspection = lazy(() => import('./MaterialInspection'));
-const CuttingQuality = lazy(() => import('./CuttingQuality'));
-const InlineQuality = lazy(() => import('./InlineQuality'));
-const EndlineQuality = lazy(() => import('./EndlineQuality'));
-const AQLInspection = lazy(() => import('./AQLInspection'));
-const FinalAudit = lazy(() => import('./FinalAudit'));
-const ReportsSOPs = lazy(() => import('./ReportsSOPs'));
-const CustomerComplaintRegister = lazy(() => import('./CustomerComplaintRegister'));
-const DataView = lazy(() => import('./DataView'));
-const MISView = lazy(() => import('./MISView'));
-const BlossomAIView = lazy(() => import('./BlossomAIView'));
+import MaterialInspection from './MaterialInspection';
+import CuttingQuality from './CuttingQuality';
+import InlineQuality from './InlineQuality';
+import EndlineQuality from './EndlineQuality';
+import AQLInspection from './AQLInspection';
+import FinalAudit from './FinalAudit';
+import ReportsSOPs from './ReportsSOPs';
+import CustomerComplaintRegister from './CustomerComplaintRegister';
+import DataView from './DataView';
+import MISView from './MISView';
+import BlossomAIView from './BlossomAIView';
 
 interface SubmoduleContainerProps {
   id: string;
@@ -81,24 +80,19 @@ const SubmoduleContainer: React.FC<SubmoduleContainerProps> = ({ id, user, setti
     return <div className="p-12 text-center text-slate-400 italic">Submodule {id} form logic coming soon...</div>;
   };
 
+  const isWideReport = (id.startsWith('B') && id !== 'B8') || id === 'A1';
+
   return (
-    <div className="space-y-4">
+    <div className={isWideReport ? 'space-y-2.5' : 'space-y-4'}>
       <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
         <button onClick={onBack} className="flex items-center gap-2 text-indigo-600 font-bold text-sm"><Icon name="arrow-left" size={16} /> BACK</button>
       </div>
-      <div className="glass-card p-4 md:p-6">
-        <h2 className="text-xl font-black mb-6 text-slate-800 border-b pb-2 flex items-center gap-2">
+      <div className={`glass-card ${isWideReport ? 'p-3 md:p-5' : 'p-4 md:p-6'}`}>
+        <h2 className={`${isWideReport ? 'text-lg mb-3' : 'text-xl mb-6'} font-black text-slate-800 border-b pb-2 flex items-center gap-2`}>
           <span className="bg-indigo-600 text-white px-2 py-0.5 rounded text-xs">{id}</span>
           {SUBMODULES.find(s => s.id === id)?.name}
         </h2>
-        <Suspense fallback={
-          <div className="flex flex-col items-center justify-center py-16 gap-3">
-            <div className="w-8 h-8 border-4 border-indigo-200 border-t-indigo-600 rounded-full animate-spin" />
-            <span className="text-[10px] font-black uppercase tracking-widest text-slate-400">Loading Module {id}...</span>
-          </div>
-        }>
-          {renderSubmodule()}
-        </Suspense>
+        {renderSubmodule()}
       </div>
     </div>
   );
